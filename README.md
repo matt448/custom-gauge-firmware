@@ -234,6 +234,13 @@ The two broadcast formats are different:
 - `CAN_MS_REALTIME_BASE_ID` is configurable reference metadata for a future
   decoder; changing it neither configures the ECU nor restricts raw reception.
 
+To run the MS3 simulator, install its dependencies from the repository root:
+
+```powershell
+python -m pip install -r tools\requirements-ms3.txt
+python tools\ms3_simulator.py
+```
+
 In TunerStudio's **CAN-bus/Testmodes** menu (wording depends on the loaded ECU
 definition), enable **Simplified Dash Broadcasting**, select a nonzero rate
 (for example 20 Hz if offered), and verify the actual sensor payload against
@@ -565,9 +572,11 @@ the supplied needle sprite over the embedded oil-pressure face at
 [`assets/oil_pressure_gauge.rgb565`](assets/oil_pressure_gauge.rgb565). The
 face is a centered 480 x 480, little-endian RGB565 image (460,800 bytes); its
 source PNG may be smaller than the display. The needle is an RGBA8888 sprite.
-Generate both embedded assets from their source PNGs with:
+Install the image converter's dependencies and generate both embedded assets
+from their source PNGs from the repository root:
 
 ```powershell
+python -m pip install -r tools\requirements-image-converter.txt
 python tools\png_to_rgb565.py assets\oil_pressure_gauge.png --canvas-size 480 -o assets\oil_pressure_gauge.rgb565
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
