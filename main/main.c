@@ -32,6 +32,11 @@ extern const uint8_t gauge_face_start[] asm("_binary_voltage_rgb565_start");
 extern const uint8_t gauge_face_end[] asm("_binary_voltage_rgb565_end");
 #define GAUGE_SIGNAL_NAME "battery voltage"
 #define GAUGE_WARNING_COLOR 0xFFFF00
+#elif defined(GAUGE_TYPE_WATER_TEMP)
+extern const uint8_t gauge_face_start[] asm("_binary_water_temp_rgb565_start");
+extern const uint8_t gauge_face_end[] asm("_binary_water_temp_rgb565_end");
+#define GAUGE_SIGNAL_NAME "coolant temperature"
+#define GAUGE_WARNING_COLOR 0xFFFF00
 #else
 extern const uint8_t gauge_face_start[] asm("_binary_oil_pressure_rgb565_start");
 extern const uint8_t gauge_face_end[] asm("_binary_oil_pressure_rgb565_end");
@@ -76,8 +81,12 @@ static int32_t gauge_readout_y(const lv_font_t *font)
 #define READOUT_UNAVAILABLE "----"
 #else
 #define READOUT_CELL_COUNT 5
-#define OIL_EXTRA_INTEGER_CELLS 2
+#define READOUT_EXTRA_INTEGER_CELLS 2
+#if defined(GAUGE_TYPE_WATER_TEMP)
+#define READOUT_UNIT "\xC2\xB0" "F"
+#else
 #define READOUT_UNIT "PSI"
+#endif
 #define READOUT_UNAVAILABLE "   --"
 #endif
 #define READOUT_GAP 4
@@ -130,7 +139,7 @@ static void init_gauge_readout(void)
 #elif defined(GAUGE_TYPE_RPM)
     const int32_t group_width = READOUT_CELL_COUNT * digit_width;
 #else
-    const int32_t group_width = (READOUT_CELL_COUNT - OIL_EXTRA_INTEGER_CELLS) * digit_width;
+    const int32_t group_width = (READOUT_CELL_COUNT - READOUT_EXTRA_INTEGER_CELLS) * digit_width;
 #endif
     const int32_t group_left = (NEWHAVEN_DISPLAY_H_RES -
                                 group_width - READOUT_GAP - units_width) / 2;
@@ -154,7 +163,7 @@ static void init_gauge_readout(void)
         const int32_t cell_left = group_left + (int32_t)i * digit_width;
 #else
         const int32_t cell_left = group_left +
-                                  ((int32_t)i - OIL_EXTRA_INTEGER_CELLS) * digit_width;
+                                  ((int32_t)i - READOUT_EXTRA_INTEGER_CELLS) * digit_width;
 #endif
         config.x = cell_left - (NEWHAVEN_DISPLAY_H_RES - config.width) / 2;
         ESP_ERROR_CHECK(gauge_text_create(&config, &readout_cells[i]));
@@ -206,7 +215,7 @@ static void update_gauge_readout(const gauge_sample_t *sample, bool fresh,
         const int written = snprintf(formatted, sizeof(formatted), "%ld",
                                      (long)roundf(sample->value));
         if (written <= 0 || (size_t)written >= sizeof(formatted)) {
-            ESP_LOGE(TAG, "Unable to format oil pressure readout");
+            ESP_LOGE(TAG, "Unable to format %s readout", GAUGE_SIGNAL_NAME);
             return;
         }
         char characters[READOUT_CELL_COUNT + 1];
@@ -274,7 +283,8 @@ static void update_gauge_warning(const gauge_sample_t *sample, bool fresh)
     warning_initialized = true;
 }
 
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE) && \
+    !defined(GAUGE_TYPE_WATER_TEMP)
 static gauge_text_t *demo_pressure_readout;
 static gauge_warning_indicator_t *demo_warning_indicator;
 
@@ -330,6 +340,11 @@ static void handle_can_frame(const can_rx_frame_t *frame, void *context)
 #elif defined(GAUGE_TYPE_VOLTAGE)
     float value;
     if (!ms3_decode_battery_voltage(frame, &value)) {
+        return;
+    }
+#elif defined(GAUGE_TYPE_WATER_TEMP)
+    float value;
+    if (!ms3_decode_coolant_temperature(frame, &value)) {
         return;
     }
 #else
@@ -463,7 +478,8 @@ void app_main(void)
                                         needle_size));
     init_gauge_warning();
     init_gauge_readout();
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE) && \
+    !defined(GAUGE_TYPE_WATER_TEMP)
     init_demo_widgets();
 #endif
     const esp_err_t can_err = can_receiver_start(handle_can_frame, NULL);
@@ -483,6 +499,11 @@ void app_main(void)
     ESP_LOGI(TAG, "Voltage warnings: yellow at <= %.1f or >= %.1f V; red at <= %.1f or >= %.1f V",
              (double)GAUGE_VOLTAGE_LOW_WARNING, (double)GAUGE_VOLTAGE_HIGH_WARNING,
              (double)GAUGE_VOLTAGE_LOW_CRITICAL, (double)GAUGE_VOLTAGE_HIGH_CRITICAL);
+#elif defined(GAUGE_TYPE_WATER_TEMP)
+    ESP_LOGI(TAG, "Coolant temperature: STD ID=0x%03X bytes 4-5, signed big-endian F x10; timeout=%u ms",
+             CAN_MS_DASH_ENGINE_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
+    ESP_LOGI(TAG, "Coolant warnings: yellow at >= %.0f F; red at >= %.0f F",
+             (double)GAUGE_WATER_TEMP_WARNING_F, (double)GAUGE_WATER_TEMP_CRITICAL_F);
 #else
     ESP_LOGI(TAG, "Oil pressure: STD ID=0x%03X generic sensor 1, signed big-endian PSI x10; timeout=%u ms",
              CAN_MS_DASH_SENSOR_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
@@ -543,7 +564,8 @@ void app_main(void)
             gauge_live = true;
             gauge_stale = false;
             gauge_renderer_set_value(sample.value);
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE) && \
+    !defined(GAUGE_TYPE_WATER_TEMP)
             ESP_ERROR_CHECK(gauge_text_set_float(demo_pressure_readout,
                                                  sample.value,
                                                  1));

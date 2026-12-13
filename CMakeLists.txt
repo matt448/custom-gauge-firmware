@@ -13,10 +13,10 @@ if(NOT GAUGE_BOARD STREQUAL "square-40" AND NOT GAUGE_BOARD STREQUAL "round-21")
 endif()
 
 set(GAUGE_TYPE "" CACHE STRING "Gauge type")
-set_property(CACHE GAUGE_TYPE PROPERTY STRINGS "oil-pressure" "rpm" "voltage")
+set_property(CACHE GAUGE_TYPE PROPERTY STRINGS "oil-pressure" "rpm" "voltage" "water-temp")
 if(NOT GAUGE_TYPE STREQUAL "oil-pressure" AND NOT GAUGE_TYPE STREQUAL "rpm" AND
-   NOT GAUGE_TYPE STREQUAL "voltage")
-    message(FATAL_ERROR "Select GAUGE_TYPE: oil-pressure, rpm, or voltage.")
+   NOT GAUGE_TYPE STREQUAL "voltage" AND NOT GAUGE_TYPE STREQUAL "water-temp")
+    message(FATAL_ERROR "Select GAUGE_TYPE: oil-pressure, rpm, voltage, or water-temp.")
 endif()
 
 if(DEFINED GAUGE_OIL_SENSOR)
