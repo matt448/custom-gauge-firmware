@@ -1,11 +1,15 @@
+# MegaSquirt Custom Gauges
+
+Custom digital gauges for a 1964 Chevrolet C-10 running a MegaSquirt MS3Pro ECU. Each gauge uses an ESP32-P4 to receive live engine data over CAN and render a classic-style gauge face with an animated needle and digital readout.
+
+The firmware currently builds as a tachometer or an oil pressure gauge and supports two custom PCB designs: a 4-inch square gauge and a 2.1-inch round gauge. Both share the same CAN receiver, LVGL renderer, startup needle sweep, and backlight fade. The board and gauge type are selected at build time.
+
 # Newhaven ESP32-P4 gauge driver
 
 Native ESP-IDF firmware for the 4.0-inch square Newhaven
 NHD-4.0-480480AF-MSXP and 2.1-inch round NHD-2.1-480480AF-ASXP gauge boards.
 Both use a 480 x 480 panel, GPIO9 for active-low RESETX, GPIO8 for the
-TPS92511 DIM input, and GPIO5/GPIO6 for CAN TX/RX. The round profile is
-for the current Fusion board; the GPIO2 reset in the old round firmware
-does not apply.
+TPS92511 DIM input, and GPIO5/GPIO6 for CAN TX/RX.
 
 ## ESP-IDF requirement
 
