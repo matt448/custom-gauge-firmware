@@ -21,8 +21,8 @@ if (-not (Get-Command idf.py -ErrorAction SilentlyContinue)) {
 
 Write-Host 'Display: 1) 4-inch square  2) 2.1-inch round'
 $board = Read-Selection 'Display number' @{ '1' = 'square-40'; '2' = 'round-21' }
-Write-Host 'Gauge: 1) Oil pressure  2) Engine RPM  3) Voltage'
-$gauge = Read-Selection 'Gauge number' @{ '1' = 'oil-pressure'; '2' = 'rpm'; '3' = 'voltage' }
+Write-Host 'Gauge: 1) Oil pressure  2) Engine RPM  3) Voltage  4) Water temperature'
+$gauge = Read-Selection 'Gauge number' @{ '1' = 'oil-pressure'; '2' = 'rpm'; '3' = 'voltage'; '4' = 'water-temp' }
 
 $ports = @([System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object)
 if ($ports.Count -eq 0) {

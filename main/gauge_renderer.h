@@ -18,6 +18,9 @@
 #if defined(GAUGE_TYPE_VOLTAGE)
 #define GAUGE_RENDERER_MIN_VALUE              10.0f
 #define GAUGE_RENDERER_MAX_VALUE              16.0f
+#elif defined(GAUGE_TYPE_WATER_TEMP)
+#define GAUGE_RENDERER_MIN_VALUE              140.0f
+#define GAUGE_RENDERER_MAX_VALUE              260.0f
 #elif defined(GAUGE_TYPE_RPM)
 #define GAUGE_RENDERER_MIN_VALUE              0.0f
 #define GAUGE_RENDERER_MAX_VALUE              6000.0f

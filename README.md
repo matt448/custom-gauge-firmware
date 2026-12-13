@@ -2,7 +2,7 @@
 
 Custom digital gauges for a 1964 Chevrolet C-10 running a MegaSquirt MS3Pro ECU. Each gauge uses an ESP32-P4 to receive live engine data over CAN and render a classic-style gauge face with an animated needle and digital readout.
 
-The firmware builds as a tachometer, oil pressure gauge, or voltage gauge and supports two custom PCB designs: a 4-inch square gauge and a 2.1-inch round gauge. Both share the same CAN receiver, LVGL renderer, startup needle sweep, and backlight fade. The board and gauge type are selected at build time.
+The firmware builds as a tachometer, oil pressure, voltage, or water temperature gauge and supports two custom PCB designs: a 4-inch square gauge and a 2.1-inch round gauge. Both share the same CAN receiver, LVGL renderer, startup needle sweep, and backlight fade. The board and gauge type are selected at build time.
 
 # Newhaven ESP32-P4 gauge driver
 
@@ -82,6 +82,10 @@ idf.py --preset round-21 -DGAUGE_TYPE=rpm -p COMx flash monitor
 # 2.1-inch round, battery voltage
 idf.py --preset round-21 -DGAUGE_TYPE=voltage build
 idf.py --preset round-21 -DGAUGE_TYPE=voltage -p COMx flash monitor
+
+# 2.1-inch round, coolant temperature
+idf.py --preset round-21 -DGAUGE_TYPE=water-temp build
+idf.py --preset round-21 -DGAUGE_TYPE=water-temp -p COMx flash monitor
 ```
 
 Exit the monitor with `Ctrl+]`. `GAUGE_BOARD` selects `square-40` or
@@ -98,8 +102,8 @@ cl /nologo /I..\..\tests\stubs /I..\..\main /DGAUGE_TYPE_VOLTAGE=1 ..\..\tests\t
 Pop-Location
 ```
 
-Repeat with `GAUGE_TYPE_RPM` instead of `GAUGE_TYPE_VOLTAGE` for RPM, and
-without either definition for oil pressure.
+Repeat with `GAUGE_TYPE_RPM` for RPM, `GAUGE_TYPE_WATER_TEMP` for water
+temperature, and without a gauge definition for oil pressure.
 
 The round profile uses one DSI lane at 500 Mbps, an 18 MHz pixel clock,
 horizontal front/back/sync timings of 40/60/20 and vertical timings of
@@ -199,11 +203,11 @@ returns to the scale minimum and a warning is logged once; reception of a
 fresh value logs recovery and resumes tracking. The minimum on timeout is a
 fallback, not a confirmed measurement. During the startup sweep and hold,
 before the first sample, or when data is stale, the digital readouts show
-`-- PSI`, `---- RPM`, and `--.- V` for oil pressure, RPM, and voltage respectively.
-Otherwise, oil pressure is shown as a whole number, RPM uses four digits
-with leading zeros (capped at 9999), and voltage is shown to one decimal
-place. Digits and no-data dashes use fixed-width cells to keep each readout and
-its unit from shifting.
+`-- PSI`, `---- RPM`, `--.- V`, and `-- °F` for oil pressure, RPM, voltage,
+and water temperature respectively. Otherwise, oil pressure and temperature
+are shown as whole numbers, RPM uses four digits with leading zeros (capped at
+9999), and voltage is shown to one decimal place. Digits and no-data dashes use
+fixed-width cells to keep each readout and its unit from shifting.
 
 The warning indicator is hidden when data is missing or stale. With fresh
 data, the oil-pressure indicator is amber below 10 PSI and solid red below
@@ -211,6 +215,8 @@ data, the oil-pressure indicator is amber below 10 PSI and solid red below
 at 5500 RPM and above. The voltage indicator is yellow at or below 11.8 V or
 at or above 15.0 V, and solid red at or below 11.5 V or at or above 15.5 V.
 It is hidden between the voltage warning thresholds.
+The water-temperature indicator is yellow at or above 220 °F and solid red at
+or above 240 °F; there is no low-temperature warning.
 CAN startup failure is logged and published as `CAN_RECEIVER_FAILED`, not
 passed to `ESP_ERROR_CHECK`, so the gauge continues rendering. Missing traffic
 is a valid idle state, not an initialization failure.
@@ -300,6 +306,9 @@ RPM and clamps the needle to 0-6000 RPM.
 The voltage gauge decodes battery voltage from standard ID `0x5EB` bytes 0-1
 as a signed big-endian integer divided by ten. Its needle is clamped to
 10-16 V; its readout and warnings use the received value.
+The water-temperature gauge decodes coolant temperature from standard ID
+`0x5E8` bytes 4-5 as a signed big-endian integer in tenths of °F. Its needle
+is clamped to 140-260 °F; its readout and warnings use the received value.
 Freshness uses local task processing time, not the controller timestamp's
 potentially different clock origin. Configure the ID and two-second timeout
 in [`main/can_config.h`](main/can_config.h).
@@ -325,8 +334,8 @@ The two broadcast formats are different:
   values and the realtime group's documented layout.
 - Simplified Dash Broadcasting uses a different, fixed dash layout and its own
   default base identifiers. Do not apply realtime group offsets, scalings, or
-  channel mappings to those frames. Only the RPM, oil-pressure, and battery
-  voltage mappings described above are currently decoded.
+  channel mappings to those frames. Only the RPM, coolant temperature,
+  oil-pressure, and battery voltage mappings described above are currently decoded.
 - `CAN_MS_REALTIME_BASE_ID` is reported in diagnostics; changing it neither
   configures the ECU nor restricts raw reception.
 
@@ -686,7 +695,6 @@ python tools\png_to_rgb565.py assets\water_temp.png --canvas-size 480 -o assets\
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
-The water-temperature face is not yet a selectable gauge type.
 Rebuild and flash after replacing an embedded source asset. The little-endian
 RGB565 face is read directly from flash by LVGL, which redraws only invalidated
 regions. At the default 0-degree rotation, the display controller's two
@@ -697,7 +705,7 @@ LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
 ## Gauge animation
 
 The application starts with a synthetic sweep from the selected face's minimum
-to its maximum (0-120 PSI, 0-6000 RPM, or 10-16 V) over approximately
+to its maximum (0-120 PSI, 0-6000 RPM, 10-16 V, or 140-260 °F) over approximately
 1.5 seconds and returns to the minimum over the next 1.5 seconds.
 The selected CAN value takes control only after the full sweep and a 750 ms
 hold at the minimum complete, using
