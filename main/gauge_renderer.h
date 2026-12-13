@@ -15,10 +15,14 @@
 #define GAUGE_RENDERER_NEEDLE_PIVOT_X         5
 #define GAUGE_RENDERER_NEEDLE_PIVOT_Y         200
 #define GAUGE_RENDERER_SMOOTHING_COEFFICIENT  0.18f
+#if defined(GAUGE_TYPE_VOLTAGE)
+#define GAUGE_RENDERER_MIN_VALUE              10.0f
+#define GAUGE_RENDERER_MAX_VALUE              16.0f
+#elif defined(GAUGE_TYPE_RPM)
 #define GAUGE_RENDERER_MIN_VALUE              0.0f
-#if defined(GAUGE_TYPE_RPM)
 #define GAUGE_RENDERER_MAX_VALUE              6000.0f
 #else
+#define GAUGE_RENDERER_MIN_VALUE              0.0f
 #define GAUGE_RENDERER_MAX_VALUE              120.0f
 #endif
 #define GAUGE_RENDERER_START_ANGLE_DEG        225.0f
@@ -35,6 +39,12 @@ typedef struct {
 
 typedef struct gauge_text gauge_text_t;
 typedef struct gauge_warning_indicator gauge_warning_indicator_t;
+
+typedef struct {
+    gauge_text_t *text;
+    const char *value;
+    bool visible;
+} gauge_text_update_t;
 
 typedef struct {
     int32_t x;
@@ -85,6 +95,7 @@ esp_err_t gauge_text_measure_width(const lv_font_t *font,
                                    const char *value,
                                    int32_t *width);
 esp_err_t gauge_text_set_text(gauge_text_t *text, const char *value);
+esp_err_t gauge_text_update_many(const gauge_text_update_t *updates, size_t count);
 esp_err_t gauge_text_set_integer(gauge_text_t *text, int32_t value);
 esp_err_t gauge_text_set_float(gauge_text_t *text, float value, uint8_t decimals);
 esp_err_t gauge_text_set_visible(gauge_text_t *text, bool visible);

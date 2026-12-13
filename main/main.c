@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -13,6 +15,7 @@
 #include "can_config.h"
 #include "display_config.h"
 #include "gauge_renderer.h"
+#include "gauge_warning.h"
 #include "ms3_decoder.h"
 #include "newhaven_display.h"
 #include "newhaven_display_diagnostics.h"
@@ -23,6 +26,11 @@ static const char *TAG = "main";
 extern const uint8_t gauge_face_start[] asm("_binary_engine_rpm_rgb565_start");
 extern const uint8_t gauge_face_end[] asm("_binary_engine_rpm_rgb565_end");
 #define GAUGE_SIGNAL_NAME "engine RPM"
+#define GAUGE_WARNING_COLOR 0xFFFF00
+#elif defined(GAUGE_TYPE_VOLTAGE)
+extern const uint8_t gauge_face_start[] asm("_binary_voltage_rgb565_start");
+extern const uint8_t gauge_face_end[] asm("_binary_voltage_rgb565_end");
+#define GAUGE_SIGNAL_NAME "battery voltage"
 #define GAUGE_WARNING_COLOR 0xFFFF00
 #else
 extern const uint8_t gauge_face_start[] asm("_binary_oil_pressure_rgb565_start");
@@ -36,23 +44,9 @@ extern const uint8_t needle_rgba8888_end[] asm("_binary_needle_rgba8888_end");
 #define GAUGE_PROCESS_RATE_HZ 30
 #define GAUGE_SWEEP_DURATION_MS 1500
 #define GAUGE_CYCLE_DURATION_MS (GAUGE_SWEEP_DURATION_MS * 2)
-#define GAUGE_ZERO_HOLD_MS 750
+#define GAUGE_MIN_HOLD_MS 750
 #define GAUGE_LOG_INTERVAL_MS 1000
 #define GAUGE_DEMO_WIDGETS_ENABLED 0
-#define GAUGE_OIL_PRESSURE_LOW_PSI 10.0f
-#define GAUGE_OIL_PRESSURE_CRITICAL_PSI 5.0f
-#define GAUGE_RPM_WARNING 5000.0f
-#define GAUGE_RPM_CRITICAL 5500.0f
-#define GAUGE_WARNING_BLINK_MS 500
-#define GAUGE_OIL_PRESSURE_READOUT_LEFT_X 400
-#define GAUGE_OIL_PRESSURE_READOUT_GAP 4
-
-typedef enum {
-    WARNING_CLEAR,
-    WARNING_STALE,
-    WARNING_ACTIVE,
-    WARNING_CRITICAL,
-} warning_state_t;
 
 typedef struct {
     float value;
@@ -63,68 +57,171 @@ typedef struct {
 static portMUX_TYPE gauge_sample_lock = portMUX_INITIALIZER_UNLOCKED;
 static gauge_sample_t gauge_sample;
 static gauge_warning_indicator_t *gauge_warning;
-#if !defined(GAUGE_TYPE_RPM)
-static gauge_text_t *oil_pressure_readout;
-static gauge_text_t *oil_pressure_units;
-
-static void init_oil_pressure_widgets(void)
+static int32_t gauge_readout_y(const lv_font_t *font)
 {
-    int32_t max_value_width;
-    int32_t stale_value_width;
-    ESP_ERROR_CHECK(gauge_text_measure_width(&lv_font_montserrat_16, "150",
-                                             &max_value_width));
-    ESP_ERROR_CHECK(gauge_text_measure_width(&lv_font_montserrat_16, "--",
-                                             &stale_value_width));
-    if (stale_value_width > max_value_width) {
-        max_value_width = stale_value_width;
-    }
-
-    const gauge_text_config_t readout_config = {
-        .x = GAUGE_OIL_PRESSURE_READOUT_LEFT_X,
-        .y = 24,
-        .width = max_value_width,
-        .align = LV_ALIGN_TOP_LEFT,
-        .text_align = LV_TEXT_ALIGN_LEFT,
-        .color = lv_color_hex(0xFFFFFF),
-        .font = &lv_font_montserrat_16,
-        .units = NULL,
-        .visible = true,
-    };
-    ESP_ERROR_CHECK(gauge_text_create(&readout_config, &oil_pressure_readout));
-    ESP_ERROR_CHECK(gauge_text_set_text(oil_pressure_readout, "--"));
-
-    const gauge_text_config_t units_config = {
-        .x = GAUGE_OIL_PRESSURE_READOUT_LEFT_X + max_value_width +
-             GAUGE_OIL_PRESSURE_READOUT_GAP,
-        .y = 24,
-        .align = LV_ALIGN_TOP_LEFT,
-        .text_align = LV_TEXT_ALIGN_LEFT,
-        .color = lv_color_hex(0xFFFFFF),
-        .font = &lv_font_montserrat_16,
-        .visible = true,
-    };
-    ESP_ERROR_CHECK(gauge_text_create(&units_config, &oil_pressure_units));
-    ESP_ERROR_CHECK(gauge_text_set_text(oil_pressure_units, "PSI"));
+    return 65 + 2 * lv_font_get_line_height(font);
 }
 
-static void update_oil_pressure_widgets(const gauge_sample_t *sample, bool fresh,
-                                         bool show_readout)
+#if defined(GAUGE_TYPE_VOLTAGE)
+#define VOLTAGE_INTEGER_CELLS 5
+#define VOLTAGE_EXTRA_INTEGER_CELLS 3
+#define VOLTAGE_DECIMAL_CELL VOLTAGE_INTEGER_CELLS
+#define VOLTAGE_FRACTION_CELL (VOLTAGE_DECIMAL_CELL + 1)
+#define READOUT_CELL_COUNT (VOLTAGE_FRACTION_CELL + 1)
+#define READOUT_UNIT "V"
+#define READOUT_UNAVAILABLE "   --.-"
+#elif defined(GAUGE_TYPE_RPM)
+#define READOUT_CELL_COUNT 4
+#define READOUT_UNIT "RPM"
+#define READOUT_UNAVAILABLE "----"
+#else
+#define READOUT_CELL_COUNT 5
+#define OIL_EXTRA_INTEGER_CELLS 2
+#define READOUT_UNIT "PSI"
+#define READOUT_UNAVAILABLE "   --"
+#endif
+#define READOUT_GAP 4
+
+static gauge_text_t *readout_cells[READOUT_CELL_COUNT];
+static gauge_text_t *readout_units;
+
+static void set_gauge_readout(const char *characters)
+{
+    char values[READOUT_CELL_COUNT][2];
+    gauge_text_update_t updates[READOUT_CELL_COUNT + 1];
+    for (size_t i = 0; i < READOUT_CELL_COUNT; ++i) {
+        values[i][0] = characters[i];
+        values[i][1] = '\0';
+        updates[i] = (gauge_text_update_t) {
+            .text = readout_cells[i],
+            .value = values[i],
+            .visible = true,
+        };
+    }
+    updates[READOUT_CELL_COUNT] = (gauge_text_update_t) {
+        .text = readout_units,
+        .value = READOUT_UNIT,
+        .visible = true,
+    };
+    ESP_ERROR_CHECK(gauge_text_update_many(updates, READOUT_CELL_COUNT + 1));
+}
+
+static void init_gauge_readout(void)
+{
+    const lv_font_t *font = &lv_font_montserrat_16;
+    int32_t digit_width;
+    int32_t units_width;
+    ESP_ERROR_CHECK(gauge_text_measure_width(font, "-", &digit_width));
+    for (char digit = '0'; digit <= '9'; ++digit) {
+        const char value[] = {digit, '\0'};
+        int32_t width;
+        ESP_ERROR_CHECK(gauge_text_measure_width(font, value, &width));
+        if (width > digit_width) {
+            digit_width = width;
+        }
+    }
+    ESP_ERROR_CHECK(gauge_text_measure_width(font, READOUT_UNIT, &units_width));
+#if defined(GAUGE_TYPE_VOLTAGE)
+    int32_t decimal_width;
+    ESP_ERROR_CHECK(gauge_text_measure_width(font, ".", &decimal_width));
+    const int32_t group_width = (VOLTAGE_INTEGER_CELLS -
+                                 VOLTAGE_EXTRA_INTEGER_CELLS + 1) * digit_width +
+                                decimal_width;
+#elif defined(GAUGE_TYPE_RPM)
+    const int32_t group_width = READOUT_CELL_COUNT * digit_width;
+#else
+    const int32_t group_width = (READOUT_CELL_COUNT - OIL_EXTRA_INTEGER_CELLS) * digit_width;
+#endif
+    const int32_t group_left = (NEWHAVEN_DISPLAY_H_RES -
+                                group_width - READOUT_GAP - units_width) / 2;
+    gauge_text_config_t config = {
+        .y = gauge_readout_y(font),
+        .width = digit_width,
+        .align = LV_ALIGN_CENTER,
+        .text_align = LV_TEXT_ALIGN_CENTER,
+        .color = lv_color_hex(0xFFFFFF),
+        .font = font,
+        .visible = false,
+    };
+    for (size_t i = 0; i < READOUT_CELL_COUNT; ++i) {
+#if defined(GAUGE_TYPE_VOLTAGE)
+        const int32_t cell_left = i < VOLTAGE_INTEGER_CELLS ?
+            group_left + ((int32_t)i - VOLTAGE_EXTRA_INTEGER_CELLS) * digit_width :
+            group_left + (VOLTAGE_INTEGER_CELLS - VOLTAGE_EXTRA_INTEGER_CELLS) * digit_width +
+                (i == VOLTAGE_FRACTION_CELL ? decimal_width : 0);
+        config.width = i == VOLTAGE_DECIMAL_CELL ? decimal_width : digit_width;
+#elif defined(GAUGE_TYPE_RPM)
+        const int32_t cell_left = group_left + (int32_t)i * digit_width;
+#else
+        const int32_t cell_left = group_left +
+                                  ((int32_t)i - OIL_EXTRA_INTEGER_CELLS) * digit_width;
+#endif
+        config.x = cell_left - (NEWHAVEN_DISPLAY_H_RES - config.width) / 2;
+        ESP_ERROR_CHECK(gauge_text_create(&config, &readout_cells[i]));
+    }
+    config.x = group_left + group_width + READOUT_GAP -
+               (NEWHAVEN_DISPLAY_H_RES - units_width) / 2;
+    config.width = units_width;
+    config.text_align = LV_TEXT_ALIGN_LEFT;
+    ESP_ERROR_CHECK(gauge_text_create(&config, &readout_units));
+    set_gauge_readout(READOUT_UNAVAILABLE);
+}
+
+static void update_gauge_readout(const gauge_sample_t *sample, bool fresh,
+                                 bool show_readout)
 {
     static int64_t last_readout_sample_us;
     static bool readout_is_stale = true;
 
     if (show_readout && fresh && sample->updated_us != last_readout_sample_us) {
-        ESP_ERROR_CHECK(gauge_text_set_integer(oil_pressure_readout,
-                                               (int32_t)roundf(sample->value)));
+#if defined(GAUGE_TYPE_VOLTAGE)
+        char formatted[sizeof("-3276.8")];
+        const int written = snprintf(formatted, sizeof(formatted), "%.1f",
+                                     (double)sample->value);
+        if (written < 3 || (size_t)written >= sizeof(formatted) ||
+            formatted[written - 2] != '.') {
+            ESP_LOGE(TAG, "Unable to format voltage readout");
+            return;
+        }
+        char characters[READOUT_CELL_COUNT + 1];
+        memset(characters, ' ', READOUT_CELL_COUNT);
+        characters[READOUT_CELL_COUNT] = '\0';
+        characters[VOLTAGE_DECIMAL_CELL] = '.';
+        const size_t integer_length = (size_t)written - 2;
+        memcpy(characters + VOLTAGE_INTEGER_CELLS - integer_length, formatted, integer_length);
+        characters[VOLTAGE_FRACTION_CELL] = formatted[written - 1];
+        set_gauge_readout(characters);
+#elif defined(GAUGE_TYPE_RPM)
+        const unsigned int rpm = sample->value > 9999.0f ?
+                                 9999U : (unsigned int)sample->value;
+        char formatted[sizeof("9999")];
+        const int written = snprintf(formatted, sizeof(formatted), "%04u", rpm);
+        if (written < 0 || (size_t)written >= sizeof(formatted)) {
+            ESP_LOGE(TAG, "Unable to format RPM readout");
+            return;
+        }
+        set_gauge_readout(formatted);
+#else
+        char formatted[sizeof("-3277")];
+        const int written = snprintf(formatted, sizeof(formatted), "%ld",
+                                     (long)roundf(sample->value));
+        if (written <= 0 || (size_t)written >= sizeof(formatted)) {
+            ESP_LOGE(TAG, "Unable to format oil pressure readout");
+            return;
+        }
+        char characters[READOUT_CELL_COUNT + 1];
+        memset(characters, ' ', READOUT_CELL_COUNT);
+        characters[READOUT_CELL_COUNT] = '\0';
+        memcpy(characters + READOUT_CELL_COUNT - (size_t)written, formatted, (size_t)written);
+        set_gauge_readout(characters);
+#endif
         last_readout_sample_us = sample->updated_us;
         readout_is_stale = false;
     } else if (!fresh && !readout_is_stale) {
-        ESP_ERROR_CHECK(gauge_text_set_text(oil_pressure_readout, "--"));
+        set_gauge_readout(READOUT_UNAVAILABLE);
         readout_is_stale = true;
     }
 }
-#endif
-
 static void init_gauge_warning(void)
 {
     const gauge_warning_config_t warning_config = {
@@ -132,7 +229,6 @@ static void init_gauge_warning(void)
         .y = -90,
         .align = LV_ALIGN_CENTER,
         .size = 30,
-        .blink_interval_ms = GAUGE_WARNING_BLINK_MS,
         .warning_color = lv_color_hex(GAUGE_WARNING_COLOR),
         .critical_color = lv_color_hex(0xF44336),
         .visible = false,
@@ -147,41 +243,15 @@ static void update_gauge_warning(const gauge_sample_t *sample, bool fresh)
     static warning_state_t previous_warning;
     static bool warning_initialized;
 
-    warning_state_t warning;
-    if (!fresh) {
-        warning = WARNING_STALE;
-#if defined(GAUGE_TYPE_RPM)
-    } else if (sample->value >= GAUGE_RPM_CRITICAL) {
-        warning = WARNING_CRITICAL;
-    } else if (sample->value >= GAUGE_RPM_WARNING) {
-        warning = WARNING_ACTIVE;
-#else
-    } else if (sample->value < GAUGE_OIL_PRESSURE_CRITICAL_PSI) {
-        warning = WARNING_CRITICAL;
-    } else if (sample->value < GAUGE_OIL_PRESSURE_LOW_PSI) {
-        warning = WARNING_ACTIVE;
-#endif
-    } else {
-        warning = WARNING_CLEAR;
-    }
+    const warning_state_t warning = gauge_warning_for_value(sample->value, fresh);
     if (warning_initialized && warning == previous_warning) {
         return;
     }
 
     switch (warning) {
-    case WARNING_STALE:
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
-            gauge_warning, lv_color_hex(0xF44336), lv_color_hex(0xF44336)));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(
-            gauge_warning, true, GAUGE_WARNING_BLINK_MS));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
-            gauge_warning, GAUGE_WARNING_ACTIVE));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
-        break;
     case WARNING_ACTIVE:
         ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
             gauge_warning, lv_color_hex(GAUGE_WARNING_COLOR), lv_color_hex(0xF44336)));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
             gauge_warning, GAUGE_WARNING_ACTIVE));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
@@ -189,13 +259,11 @@ static void update_gauge_warning(const gauge_sample_t *sample, bool fresh)
     case WARNING_CRITICAL:
         ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
             gauge_warning, lv_color_hex(GAUGE_WARNING_COLOR), lv_color_hex(0xF44336)));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
             gauge_warning, GAUGE_WARNING_CRITICAL));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
         break;
     case WARNING_CLEAR:
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
             gauge_warning, GAUGE_WARNING_CLEAR));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, false));
@@ -206,7 +274,7 @@ static void update_gauge_warning(const gauge_sample_t *sample, bool fresh)
     warning_initialized = true;
 }
 
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
 static gauge_text_t *demo_pressure_readout;
 static gauge_warning_indicator_t *demo_warning_indicator;
 
@@ -259,6 +327,11 @@ static void handle_can_frame(const can_rx_frame_t *frame, void *context)
         return;
     }
     const float value = (float)rpm;
+#elif defined(GAUGE_TYPE_VOLTAGE)
+    float value;
+    if (!ms3_decode_battery_voltage(frame, &value)) {
+        return;
+    }
 #else
     float pressure_psi;
     if (!ms3_decode_oil_pressure(frame, &pressure_psi)) {
@@ -389,31 +462,31 @@ void app_main(void)
                                         needle_rgba8888_start,
                                         needle_size));
     init_gauge_warning();
-#if !defined(GAUGE_TYPE_RPM)
-    init_oil_pressure_widgets();
-#endif
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
+    init_gauge_readout();
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
     init_demo_widgets();
 #endif
     const esp_err_t can_err = can_receiver_start(handle_can_frame, NULL);
     if (can_err != ESP_OK) {
-        ESP_LOGW(TAG, "CAN unavailable (%s); startup sweep will finish at zero",
+        ESP_LOGW(TAG, "CAN unavailable (%s); startup sweep will finish at scale minimum",
                  esp_err_to_name(can_err));
     }
 #if defined(GAUGE_TYPE_RPM)
     ESP_LOGI(TAG, "Engine RPM: STD ID=0x%03X bytes 2-3, unsigned big-endian; timeout=%u ms",
              CAN_MS_DASH_ENGINE_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
-    ESP_LOGI(TAG, "RPM warnings: blink while awaiting first sample or after %u ms stale; "
-             "yellow at %.0f RPM, red at %.0f RPM",
-             CAN_OIL_PRESSURE_TIMEOUT_MS,
+    ESP_LOGI(TAG, "RPM warnings: yellow at %.0f RPM, red at %.0f RPM",
              (double)GAUGE_RPM_WARNING,
              (double)GAUGE_RPM_CRITICAL);
+#elif defined(GAUGE_TYPE_VOLTAGE)
+    ESP_LOGI(TAG, "Battery voltage: STD ID=0x%03X bytes 0-1, signed big-endian volts x10; timeout=%u ms",
+             CAN_MS_DASH_SENSOR_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
+    ESP_LOGI(TAG, "Voltage warnings: yellow at <= %.1f or >= %.1f V; red at <= %.1f or >= %.1f V",
+             (double)GAUGE_VOLTAGE_LOW_WARNING, (double)GAUGE_VOLTAGE_HIGH_WARNING,
+             (double)GAUGE_VOLTAGE_LOW_CRITICAL, (double)GAUGE_VOLTAGE_HIGH_CRITICAL);
 #else
     ESP_LOGI(TAG, "Oil pressure: STD ID=0x%03X generic sensor 1, signed big-endian PSI x10; timeout=%u ms",
              CAN_MS_DASH_SENSOR_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
-    ESP_LOGI(TAG, "Oil warnings: blink while awaiting first sample or after %u ms stale; "
-             "low below %.1f PSI, critical below %.1f PSI",
-             CAN_OIL_PRESSURE_TIMEOUT_MS,
+    ESP_LOGI(TAG, "Oil warnings: low below %.1f PSI, critical below %.1f PSI",
              (double)GAUGE_OIL_PRESSURE_LOW_PSI,
              (double)GAUGE_OIL_PRESSURE_CRITICAL_PSI);
 #endif
@@ -425,7 +498,7 @@ void app_main(void)
     uint32_t last_log_time_ms = 0;
     bool startup_sweep_completed = false;
     bool startup_hold_completed = false;
-    uint32_t zero_hold_start_ms = 0;
+    uint32_t min_hold_start_ms = 0;
     bool gauge_live = false;
     bool gauge_stale = false;
     bool waiting_logged = false;
@@ -449,17 +522,19 @@ void app_main(void)
                                                      elapsed_time_ms :
                                                      GAUGE_CYCLE_DURATION_MS - elapsed_time_ms) /
                                          (float)GAUGE_SWEEP_DURATION_MS;
-            gauge_renderer_set_value_immediately(cycle_fraction * GAUGE_RENDERER_MAX_VALUE);
+            gauge_renderer_set_value_immediately(
+                GAUGE_RENDERER_MIN_VALUE + cycle_fraction *
+                (GAUGE_RENDERER_MAX_VALUE - GAUGE_RENDERER_MIN_VALUE));
         } else if (!startup_sweep_completed) {
             gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_VALUE);
             startup_sweep_completed = true;
-            zero_hold_start_ms = elapsed_time_ms;
-            ESP_LOGI(TAG, "Startup sweep complete; holding zero for %u ms", GAUGE_ZERO_HOLD_MS);
+            min_hold_start_ms = elapsed_time_ms;
+            ESP_LOGI(TAG, "Startup sweep complete; holding scale minimum for %u ms", GAUGE_MIN_HOLD_MS);
         } else if (!startup_hold_completed) {
             gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_VALUE);
-            if (elapsed_time_ms - zero_hold_start_ms >= GAUGE_ZERO_HOLD_MS) {
+            if (elapsed_time_ms - min_hold_start_ms >= GAUGE_MIN_HOLD_MS) {
                 startup_hold_completed = true;
-                ESP_LOGI(TAG, "Startup zero hold complete; following CAN %s", GAUGE_SIGNAL_NAME);
+                ESP_LOGI(TAG, "Startup minimum hold complete; following CAN %s", GAUGE_SIGNAL_NAME);
             }
         } else if (fresh) {
             if (!gauge_live) {
@@ -468,26 +543,24 @@ void app_main(void)
             gauge_live = true;
             gauge_stale = false;
             gauge_renderer_set_value(sample.value);
-#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE)
             ESP_ERROR_CHECK(gauge_text_set_float(demo_pressure_readout,
                                                  sample.value,
                                                  1));
 #endif
         } else if (sample.valid) {
             if (!gauge_stale) {
-                ESP_LOGW(TAG, "CAN %s stale (no valid message for %u ms); targeting zero",
+                ESP_LOGW(TAG, "CAN %s stale (no valid message for %u ms); targeting scale minimum",
                          GAUGE_SIGNAL_NAME, CAN_OIL_PRESSURE_TIMEOUT_MS);
             }
             gauge_live = false;
             gauge_stale = true;
             gauge_renderer_set_value(GAUGE_RENDERER_MIN_VALUE);
         }
-#if !defined(GAUGE_TYPE_RPM)
-        update_oil_pressure_widgets(&sample, fresh, startup_hold_completed);
-#endif
+        update_gauge_readout(&sample, fresh, startup_hold_completed);
         update_gauge_warning(&sample, fresh);
         if (!sample.valid && startup_hold_completed && !waiting_logged) {
-            ESP_LOGW(TAG, "Waiting for CAN %s; needle at zero", GAUGE_SIGNAL_NAME);
+            ESP_LOGW(TAG, "Waiting for CAN %s; needle at scale minimum", GAUGE_SIGNAL_NAME);
             waiting_logged = true;
         }
 

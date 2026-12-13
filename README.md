@@ -2,7 +2,7 @@
 
 Custom digital gauges for a 1964 Chevrolet C-10 running a MegaSquirt MS3Pro ECU. Each gauge uses an ESP32-P4 to receive live engine data over CAN and render a classic-style gauge face with an animated needle and digital readout.
 
-The firmware currently builds as a tachometer or an oil pressure gauge and supports two custom PCB designs: a 4-inch square gauge and a 2.1-inch round gauge. Both share the same CAN receiver, LVGL renderer, startup needle sweep, and backlight fade. The board and gauge type are selected at build time.
+The firmware builds as a tachometer, oil pressure gauge, or voltage gauge and supports two custom PCB designs: a 4-inch square gauge and a 2.1-inch round gauge. Both share the same CAN receiver, LVGL renderer, startup needle sweep, and backlight fade. The board and gauge type are selected at build time.
 
 # Newhaven ESP32-P4 gauge driver
 
@@ -78,10 +78,28 @@ idf.py --preset square-40 -DGAUGE_TYPE=oil-pressure -p COMx flash monitor
 # 2.1-inch round, engine RPM
 idf.py --preset round-21 -DGAUGE_TYPE=rpm build
 idf.py --preset round-21 -DGAUGE_TYPE=rpm -p COMx flash monitor
+
+# 2.1-inch round, battery voltage
+idf.py --preset round-21 -DGAUGE_TYPE=voltage build
+idf.py --preset round-21 -DGAUGE_TYPE=voltage -p COMx flash monitor
 ```
 
 Exit the monitor with `Ctrl+]`. `GAUGE_BOARD` selects `square-40` or
 `round-21`; other values fail configuration.
+
+Host-side decoder and warning tests can be run from a Visual Studio Developer
+PowerShell at the project root:
+
+```powershell
+New-Item -ItemType Directory -Force build\host-tests | Out-Null
+Push-Location build\host-tests
+cl /nologo /I..\..\tests\stubs /I..\..\main /DGAUGE_TYPE_VOLTAGE=1 ..\..\tests\test_gauge_signals.c ..\..\main\ms3_decoder.c ..\..\main\gauge_warning.c /Fe:test-voltage.exe
+.\test-voltage.exe
+Pop-Location
+```
+
+Repeat with `GAUGE_TYPE_RPM` instead of `GAUGE_TYPE_VOLTAGE` for RPM, and
+without either definition for oil pressure.
 
 The round profile uses one DSI lane at 500 Mbps, an 18 MHz pixel clock,
 horizontal front/back/sync timings of 40/60/20 and vertical timings of
@@ -90,8 +108,8 @@ clock lane and existing timings. Both use unscaled 480 x 480
 artwork, the same needle pivot, renderer, CAN receiver, startup sweep, and backlight
 fade. The round panel physically clips the corners; there is no software mask.
 The warning indicator is centered at (240, 150), above the needle pivot.
-The top-right readout at (400, 24) may be clipped. Check both on hardware
-before relying on them.
+The digital readouts are centered below the needle pivot.
+Check these on hardware before relying on them.
 
 Round-board bench tests remain necessary: panel initialization, color and
 orientation; LVGL refresh and tearing; readout and warning visibility;
@@ -173,24 +191,26 @@ listen-only gauge alone are not a correctly acknowledged network.
 The receiver starts once after gauge-renderer initialization. A separate
 priority-1 task receives/processes CAN without waiting in the rendering loop.
 The full three-second startup sweep always completes, even if CAN traffic
-is already present, followed by a 750 ms hold at zero. Reception continues
-during the sweep and hold; afterward the smoothed needle follows the selected
-fresh CAN value. If no message
-arrives, the sweep finishes at zero. After two seconds without a valid gauge
-message, the target returns to zero and a warning is logged once; reception
-of a fresh value logs recovery and resumes tracking. Zero on timeout is a
-fallback, not a confirmed measurement. The oil-pressure readout shows
-the latest fresh PSI value rounded to a whole number only after the startup
-sweep and zero hold both finish (or `--` during the sweep and hold, before the
-first sample, or when stale),
-with `PSI` in a separate fixed-position label. A separate indicator blinks red
-immediately while waiting for the first sample and after two seconds without
-a subsequent valid sample; it glows amber below 10 PSI and solid red below
-5 PSI. The RPM gauge uses the same indicator: it blinks red when data is
-missing or stale, glows yellow from 5000 to below 5500 RPM, and is solid red
-at 5500 RPM and above, including above the face's 6000 RPM maximum. It is
-hidden below 5000 RPM. Stale takes precedence over thresholds for both
-gauges. The RPM gauge has no digital readout.
+is already present, followed by a 750 ms hold at the scale minimum. Reception
+continues during the sweep and hold; afterward the smoothed needle follows the
+selected fresh CAN value. If no message arrives, the sweep finishes at the
+scale minimum. After two seconds without a valid gauge message, the target
+returns to the scale minimum and a warning is logged once; reception of a
+fresh value logs recovery and resumes tracking. The minimum on timeout is a
+fallback, not a confirmed measurement. During the startup sweep and hold,
+before the first sample, or when data is stale, the digital readouts show
+`-- PSI`, `---- RPM`, and `--.- V` for oil pressure, RPM, and voltage respectively.
+Otherwise, oil pressure is shown as a whole number, RPM uses four digits
+with leading zeros (capped at 9999), and voltage is shown to one decimal
+place. Digits and no-data dashes use fixed-width cells to keep each readout and
+its unit from shifting.
+
+The warning indicator is hidden when data is missing or stale. With fresh
+data, the oil-pressure indicator is amber below 10 PSI and solid red below
+5 PSI. The RPM indicator is yellow from 5000 to below 5500 RPM and solid red
+at 5500 RPM and above. The voltage indicator is yellow at or below 11.8 V or
+at or above 15.0 V, and solid red at or below 11.5 V or at or above 15.5 V.
+It is hidden between the voltage warning thresholds.
 CAN startup failure is logged and published as `CAN_RECEIVER_FAILED`, not
 passed to `ESP_ERROR_CHECK`, so the gauge continues rendering. Missing traffic
 is a valid idle state, not an initialization failure.
@@ -277,6 +297,9 @@ needle remains at full scale for readings above 120 PSI. The CAN input and
 digital readout still use the full 0-150 PSI sensor range.
 The RPM gauge decodes standard ID `0x5E8` bytes 2-3 as unsigned big-endian
 RPM and clamps the needle to 0-6000 RPM.
+The voltage gauge decodes battery voltage from standard ID `0x5EB` bytes 0-1
+as a signed big-endian integer divided by ten. Its needle is clamped to
+10-16 V; its readout and warnings use the received value.
 Freshness uses local task processing time, not the controller timestamp's
 potentially different clock origin. Configure the ID and two-second timeout
 in [`main/can_config.h`](main/can_config.h).
@@ -302,8 +325,8 @@ The two broadcast formats are different:
   values and the realtime group's documented layout.
 - Simplified Dash Broadcasting uses a different, fixed dash layout and its own
   default base identifiers. Do not apply realtime group offsets, scalings, or
-  channel mappings to those frames. Only the RPM and oil-pressure mappings
-  described above are currently decoded.
+  channel mappings to those frames. Only the RPM, oil-pressure, and battery
+  voltage mappings described above are currently decoded.
 - `CAN_MS_REALTIME_BASE_ID` is reported in diagnostics; changing it neither
   configures the ECU nor restricts raw reception.
 
@@ -663,7 +686,7 @@ python tools\png_to_rgb565.py assets\water_temp.png --canvas-size 480 -o assets\
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
-The voltage and water-temperature faces are not yet selectable gauge types.
+The water-temperature face is not yet a selectable gauge type.
 Rebuild and flash after replacing an embedded source asset. The little-endian
 RGB565 face is read directly from flash by LVGL, which redraws only invalidated
 regions. At the default 0-degree rotation, the display controller's two
@@ -673,11 +696,11 @@ LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
 
 ## Gauge animation
 
-The application starts with a synthetic sweep from zero to the selected
-face's maximum (120 PSI or 6000 RPM) over approximately 1.5 seconds and
-returns to zero over the next 1.5 seconds.
+The application starts with a synthetic sweep from the selected face's minimum
+to its maximum (0-120 PSI, 0-6000 RPM, or 10-16 V) over approximately
+1.5 seconds and returns to the minimum over the next 1.5 seconds.
 The selected CAN value takes control only after the full sweep and a 750 ms
-hold at zero complete, using
+hold at the minimum complete, using
 the latest fresh reading received during or after startup. The renderer smooths subsequent
 needle movement with the existing 0.18-per-30-FPS smoothing coefficient,
 time-adjusted for LVGL's 60-FPS update timer. Missing/stale data behavior
@@ -686,7 +709,7 @@ displayed value directly to reach both endpoints exactly.
 
 The needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
 from its top edge. It therefore has a 200-pixel forward length and a 49-pixel
-counterweight. Values map linearly from zero at 225 degrees (lower-left) to
+counterweight. Values map linearly from the scale minimum at 225 degrees (lower-left) to
 the face maximum at -45 degrees (lower-right), following the face's counterclockwise
 scale. LVGL's clockwise image rotation is mapped from the existing Cartesian
 gauge angles, retaining the same sweep direction and pivot. The image
@@ -704,14 +727,14 @@ not call LVGL. The LVGL task owns image, label, and warning objects. Public
 text and warning APIs update small fixed-size models that the LVGL timer
 applies, so routine updates do not allocate memory.
 
-The oil-pressure readout is enabled for the oil gauge, and both gauges have a
-warning indicator. Their values and state are evaluated in the application task
+All gauges have digital readouts and warning indicators. Their values and
+state are evaluated in the application task
 and sent through the thread-safe model APIs. LVGL objects are created/updated
 only by the LVGL task. The optional demo widgets remain behind
 `GAUGE_DEMO_WIDGETS_ENABLED`, default `0`.
-The oil-pressure number and `PSI` are separate Montserrat 16 labels: the number
-is left aligned in a field measured once from the font's rendered width for
-`150` (or `--` if wider), and the fixed unit label follows with a 4 px gap.
+Readouts use Montserrat 16, with digits and dashes centered in equal-width
+cells and a separate, fixed unit label after a 4 px gap. The readouts share
+the same vertical position.
 
 The little-endian RGB565 gauge image is rendered directly from flash by LVGL's
 RGB888 software renderer. The needle uses its existing 11 x 250 RGBA8888
@@ -719,7 +742,7 @@ artwork and `(5, 200)` pivot. Its transparency is premultiplied once during
 renderer initialization; `lv_image_set_antialias()` enables filtered LVGL
 rotation.
 
-Numeric readouts use a persistent label and fixed text buffer. The selected
+Numeric readouts use persistent labels and fixed text buffers. The selected
 LVGL font determines the text size; pass a custom `lv_font_t` to select
 another font. Example:
 

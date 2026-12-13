@@ -20,6 +20,7 @@ OIL_PRESSURE_SWEEP_PSI = 5.0
 FUEL_PRESSURE_PSI = 43.5
 RPM_MIN = 800
 RPM_MAX = 3000
+VOLTAGE = 13.2
 
 
 
@@ -139,7 +140,7 @@ def main():
                 0x5EB,
                 struct.pack(
                     ">hhhBB",
-                    142,                            # Battery: 14.2 V
+                    round(VOLTAGE * 10),                            # Battery: 14.2 V
                     round(oil_pressure_psi * 10),
                     round(FUEL_PRESSURE_PSI * 10),
                     0,                              # Knock retard
@@ -153,7 +154,7 @@ def main():
                     f"TX: RPM={rpm:4d}  "
                     f"Oil={oil_pressure_psi:5.1f} PSI  "
                     f"Fuel={FUEL_PRESSURE_PSI:5.1f} PSI  "
-                    f"CLT=180.0 F  Battery=14.2 V  "
+                    f"CLT=180.0 F  Battery={VOLTAGE:4.1f} V  "
                     f"submitted={submitted} echoes={echoes} "
                     f"rx={received} error_frames={errors}"
                 )
