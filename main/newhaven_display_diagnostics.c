@@ -46,7 +46,11 @@ void newhaven_display_diagnostics_register(esp_lcd_panel_handle_t panel)
                  esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG, "Startup-only refresh counter registered; LVGL replaces this callback when its DSI display is added");
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
         ESP_LOGI(TAG, "Pre-v3 IDF counts DMA completion, not bridge VSYNC or confirmed LCD reception");
+#else
+        ESP_LOGI(TAG, "Refresh callbacks do not confirm LCD reception");
+#endif
     }
 }
 

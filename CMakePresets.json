@@ -1,0 +1,57 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "select-board-and-gauge",
+      "displayName": "Select board and gauge",
+      "generator": "Ninja",
+      "binaryDir": "build\\select-board-and-gauge",
+      "cacheVariables": {
+        "GAUGE_REQUIRE_SELECTION": "ON"
+      }
+    },
+    {
+      "name": "square-40",
+      "displayName": "4-inch square gauge",
+      "generator": "Ninja",
+      "binaryDir": "build\\square-40",
+      "cacheVariables": {
+        "GAUGE_BOARD": "square-40",
+        "SDKCONFIG": "build\\square-40\\sdkconfig"
+      },
+      "vendor": {
+        "espressif/vscode-esp-idf": {
+          "schemaVersion": 1,
+          "settings": [
+            {
+              "type": "compileArgs",
+              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=square-40"]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "round-21",
+      "displayName": "2.1-inch round gauge",
+      "generator": "Ninja",
+      "binaryDir": "build\\round-21",
+      "cacheVariables": {
+        "GAUGE_BOARD": "round-21",
+        "SDKCONFIG": "build\\round-21\\sdkconfig.v3",
+        "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.round-21"
+      },
+      "vendor": {
+        "espressif/vscode-esp-idf": {
+          "schemaVersion": 1,
+          "settings": [
+            {
+              "type": "compileArgs",
+              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=round-21"]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

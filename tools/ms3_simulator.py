@@ -15,6 +15,12 @@ CONNECTION = {
 
 UPDATE_INTERVAL = 0.05  # Approximately 20 updates per second.
 RECEIVE_POLL_INTERVAL = 0.01
+OIL_PRESSURE_MIN_PSI = 50.0
+OIL_PRESSURE_SWEEP_PSI = 5.0
+FUEL_PRESSURE_PSI = 43.5
+RPM_MIN = 800
+RPM_MAX = 3000
+
 
 
 def send_frame(bus, frame_id, payload):
@@ -70,8 +76,12 @@ def main():
     with can.Bus(**CONNECTION) as bus:
         print("CANable opened successfully at 500 kbps.")
         print("Sending MS3 simplified dash broadcasts at about 20 Hz.")
-        print("RPM sweeps from 800 to 6000.")
-        print("Generic sensor 1 sweeps from 60 to 70 (oil pressure in PSI).")
+        print(f"RPM sweeps from {RPM_MIN} to {RPM_MAX}.")
+        print(
+            f"Generic sensor 1 (oil) sweeps from {OIL_PRESSURE_MIN_PSI:.1f} "
+            f"to {OIL_PRESSURE_MIN_PSI + OIL_PRESSURE_SWEEP_PSI:.1f} PSI."
+        )
+        print(f"Generic sensor 2 (fuel) is fixed at {FUEL_PRESSURE_PSI:.1f} PSI.")
         print("Draining CANable TX echoes; submitted counts are not CAN acknowledgments.")
         print("Press Ctrl+C to stop.")
 
@@ -90,11 +100,9 @@ def main():
             # One complete sweep approximately every 12.6 seconds.
             sweep = (1.0 + math.sin(elapsed * 0.5)) / 2.0
 
-            rpm = round(800 + 5200 * sweep)
+            rpm = round(RPM_MIN + (RPM_MAX - RPM_MIN) * sweep)
 
-            oil_pressure_starting_psi = 50.0
-            oil_pressure_offset_psi = 5.0
-            oil_pressure_psi = oil_pressure_starting_psi + oil_pressure_offset_psi * sweep
+            oil_pressure_psi = OIL_PRESSURE_MIN_PSI + OIL_PRESSURE_SWEEP_PSI * sweep
 
             # ID 0x5E8: MS3 simplified dash broadcast.
             #
@@ -125,7 +133,7 @@ def main():
             # Byte 6:    Knock retard, unsigned, degrees * 10
             # Byte 7:    Reserved
             #
-            # Test mapping: generic sensor 1 = oil pressure in PSI.
+            # C-10 mapping: generic sensor 1 = oil, sensor 2 = fuel (PSI).
             send_frame(
                 bus,
                 0x5EB,
@@ -133,7 +141,7 @@ def main():
                     ">hhhBB",
                     142,                            # Battery: 14.2 V
                     round(oil_pressure_psi * 10),
-                    0,                              # Generic sensor 2
+                    round(FUEL_PRESSURE_PSI * 10),
                     0,                              # Knock retard
                     0,                              # Reserved
                 ),
@@ -144,6 +152,7 @@ def main():
                 print(
                     f"TX: RPM={rpm:4d}  "
                     f"Oil={oil_pressure_psi:5.1f} PSI  "
+                    f"Fuel={FUEL_PRESSURE_PSI:5.1f} PSI  "
                     f"CLT=180.0 F  Battery=14.2 V  "
                     f"submitted={submitted} echoes={echoes} "
                     f"rx={received} error_frames={errors}"

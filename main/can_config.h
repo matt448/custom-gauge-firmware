@@ -18,7 +18,8 @@
 #define CAN_TASK_PRIORITY                 1
 #define CAN_TASK_CORE                     0
 #define CAN_MS_DASH_SENSOR_ID             0x5EB
+#define CAN_MS_DASH_ENGINE_ID             0x5E8
 #define CAN_OIL_PRESSURE_TIMEOUT_MS       2000
 
-/* Realtime broadcast base reference; the receiver accepts all IDs. */
+/* Realtime broadcast base reported for diagnostics; realtime data is not decoded. */
 #define CAN_MS_REALTIME_BASE_ID           1520

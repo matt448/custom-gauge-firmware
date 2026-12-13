@@ -19,8 +19,15 @@
 
 static const char *TAG = "main";
 
-extern const uint8_t oil_pressure_gauge_rgb565_start[] asm("_binary_oil_pressure_gauge_rgb565_start");
-extern const uint8_t oil_pressure_gauge_rgb565_end[] asm("_binary_oil_pressure_gauge_rgb565_end");
+#if defined(GAUGE_TYPE_RPM)
+extern const uint8_t gauge_face_start[] asm("_binary_engine_rpm_rgb565_start");
+extern const uint8_t gauge_face_end[] asm("_binary_engine_rpm_rgb565_end");
+#define GAUGE_SIGNAL_NAME "engine RPM"
+#else
+extern const uint8_t gauge_face_start[] asm("_binary_oil_pressure_rgb565_start");
+extern const uint8_t gauge_face_end[] asm("_binary_oil_pressure_rgb565_end");
+#define GAUGE_SIGNAL_NAME "oil pressure"
+#endif
 extern const uint8_t needle_rgba8888_start[] asm("_binary_needle_rgba8888_start");
 extern const uint8_t needle_rgba8888_end[] asm("_binary_needle_rgba8888_end");
 
@@ -36,21 +43,24 @@ extern const uint8_t needle_rgba8888_end[] asm("_binary_needle_rgba8888_end");
 #define GAUGE_OIL_PRESSURE_READOUT_LEFT_X 400
 #define GAUGE_OIL_PRESSURE_READOUT_GAP 4
 
+#if !defined(GAUGE_TYPE_RPM)
 typedef enum {
     OIL_PRESSURE_WARNING_CLEAR,
     OIL_PRESSURE_WARNING_STALE,
     OIL_PRESSURE_WARNING_LOW,
     OIL_PRESSURE_WARNING_CRITICAL,
 } oil_pressure_warning_state_t;
+#endif
 
 typedef struct {
-    float pressure_psi;
+    float value;
     int64_t updated_us;
     bool valid;
-} oil_pressure_sample_t;
+} gauge_sample_t;
 
-static portMUX_TYPE oil_pressure_lock = portMUX_INITIALIZER_UNLOCKED;
-static oil_pressure_sample_t oil_pressure;
+static portMUX_TYPE gauge_sample_lock = portMUX_INITIALIZER_UNLOCKED;
+static gauge_sample_t gauge_sample;
+#if !defined(GAUGE_TYPE_RPM)
 static gauge_text_t *oil_pressure_readout;
 static gauge_text_t *oil_pressure_units;
 static gauge_warning_indicator_t *oil_pressure_warning;
@@ -109,7 +119,7 @@ static void init_oil_pressure_widgets(void)
                                                    &oil_pressure_warning));
 }
 
-static void update_oil_pressure_widgets(const oil_pressure_sample_t *sample, bool fresh,
+static void update_oil_pressure_widgets(const gauge_sample_t *sample, bool fresh,
                                          bool show_readout)
 {
     static int64_t last_readout_sample_us;
@@ -119,7 +129,7 @@ static void update_oil_pressure_widgets(const oil_pressure_sample_t *sample, boo
 
     if (show_readout && fresh && sample->updated_us != last_readout_sample_us) {
         ESP_ERROR_CHECK(gauge_text_set_integer(oil_pressure_readout,
-                                               (int32_t)roundf(sample->pressure_psi)));
+                                               (int32_t)roundf(sample->value)));
         last_readout_sample_us = sample->updated_us;
         readout_is_stale = false;
     } else if (!fresh && !readout_is_stale) {
@@ -130,9 +140,9 @@ static void update_oil_pressure_widgets(const oil_pressure_sample_t *sample, boo
     oil_pressure_warning_state_t warning;
     if (!fresh) {
         warning = OIL_PRESSURE_WARNING_STALE;
-    } else if (sample->pressure_psi < GAUGE_OIL_PRESSURE_CRITICAL_PSI) {
+    } else if (sample->value < GAUGE_OIL_PRESSURE_CRITICAL_PSI) {
         warning = OIL_PRESSURE_WARNING_CRITICAL;
-    } else if (sample->pressure_psi < GAUGE_OIL_PRESSURE_LOW_PSI) {
+    } else if (sample->value < GAUGE_OIL_PRESSURE_LOW_PSI) {
         warning = OIL_PRESSURE_WARNING_LOW;
     } else {
         warning = OIL_PRESSURE_WARNING_CLEAR;
@@ -178,8 +188,9 @@ static void update_oil_pressure_widgets(const oil_pressure_sample_t *sample, boo
     previous_warning = warning;
     warning_initialized = true;
 }
+#endif
 
-#if GAUGE_DEMO_WIDGETS_ENABLED
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
 static gauge_text_t *demo_pressure_readout;
 static gauge_warning_indicator_t *demo_warning_indicator;
 
@@ -226,19 +237,28 @@ static void init_demo_widgets(void)
 static void handle_can_frame(const can_rx_frame_t *frame, void *context)
 {
     (void)context;
+#if defined(GAUGE_TYPE_RPM)
+    uint16_t rpm;
+    if (!ms3_decode_engine_rpm(frame, &rpm)) {
+        return;
+    }
+    const float value = (float)rpm;
+#else
     float pressure_psi;
     if (!ms3_decode_oil_pressure(frame, &pressure_psi)) {
         return;
     }
+    const float value = pressure_psi;
+#endif
 
-    const oil_pressure_sample_t sample = {
-        .pressure_psi = pressure_psi,
+    const gauge_sample_t sample = {
+        .value = value,
         .updated_us = esp_timer_get_time(),
         .valid = true,
     };
-    taskENTER_CRITICAL(&oil_pressure_lock);
-    oil_pressure = sample;
-    taskEXIT_CRITICAL(&oil_pressure_lock);
+    taskENTER_CRITICAL(&gauge_sample_lock);
+    gauge_sample = sample;
+    taskEXIT_CRITICAL(&gauge_sample_lock);
 }
 
 #if NEWHAVEN_DISPLAY_DIAGNOSTICS && \
@@ -309,7 +329,7 @@ static void run_startup_color_tests(newhaven_display_t *display)
 void app_main(void)
 {
     ESP_ERROR_CHECK(backlight_init());
-    ESP_LOGI(TAG, "Starting Newhaven NHD-4.0-480480AF-MSXP bring-up");
+    ESP_LOGI(TAG, "Starting Newhaven %s bring-up", NEWHAVEN_DISPLAY_MODEL);
 
     newhaven_display_t display;
     ESP_ERROR_CHECK(newhaven_display_init(&display));
@@ -345,16 +365,17 @@ void app_main(void)
     run_startup_color_tests(&display);
 #endif
 
-    const size_t oil_pressure_gauge_size =
-        oil_pressure_gauge_rgb565_end - oil_pressure_gauge_rgb565_start;
+    const size_t gauge_face_size = gauge_face_end - gauge_face_start;
     const size_t needle_size = needle_rgba8888_end - needle_rgba8888_start;
     ESP_ERROR_CHECK(gauge_renderer_init(display.dpi_panel,
-                                        oil_pressure_gauge_rgb565_start,
-                                        oil_pressure_gauge_size,
+                                        gauge_face_start,
+                                        gauge_face_size,
                                         needle_rgba8888_start,
                                         needle_size));
+#if !defined(GAUGE_TYPE_RPM)
     init_oil_pressure_widgets();
-#if GAUGE_DEMO_WIDGETS_ENABLED
+#endif
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
     init_demo_widgets();
 #endif
     const esp_err_t can_err = can_receiver_start(handle_can_frame, NULL);
@@ -362,14 +383,19 @@ void app_main(void)
         ESP_LOGW(TAG, "CAN unavailable (%s); startup sweep will finish at zero",
                  esp_err_to_name(can_err));
     }
-    ESP_LOGI(TAG, "Oil pressure: STD ID=0x%03X bytes 2-3, signed big-endian PSI x10; timeout=%u ms",
+#if defined(GAUGE_TYPE_RPM)
+    ESP_LOGI(TAG, "Engine RPM: STD ID=0x%03X bytes 2-3, unsigned big-endian; timeout=%u ms",
+             CAN_MS_DASH_ENGINE_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
+#else
+    ESP_LOGI(TAG, "Oil pressure: STD ID=0x%03X generic sensor 1, signed big-endian PSI x10; timeout=%u ms",
              CAN_MS_DASH_SENSOR_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
     ESP_LOGI(TAG, "Oil warnings: blink while awaiting first sample or after %u ms stale; "
              "low below %.1f PSI, critical below %.1f PSI",
              CAN_OIL_PRESSURE_TIMEOUT_MS,
              (double)GAUGE_OIL_PRESSURE_LOW_PSI,
              (double)GAUGE_OIL_PRESSURE_CRITICAL_PSI);
-    ESP_LOGI(TAG, "Starting LVGL double-buffered CAN oil-pressure gauge");
+#endif
+    ESP_LOGI(TAG, "Starting LVGL double-buffered CAN %s gauge", GAUGE_SIGNAL_NAME);
 
     const TickType_t frame_period = pdMS_TO_TICKS(1000 / GAUGE_PROCESS_RATE_HZ);
     TickType_t last_wake_time = xTaskGetTickCount();
@@ -378,8 +404,8 @@ void app_main(void)
     bool startup_sweep_completed = false;
     bool startup_hold_completed = false;
     uint32_t zero_hold_start_ms = 0;
-    bool oil_pressure_live = false;
-    bool oil_pressure_stale = false;
+    bool gauge_live = false;
+    bool gauge_stale = false;
     bool waiting_logged = false;
 
     while (true) {
@@ -390,9 +416,9 @@ void app_main(void)
         }
         const uint32_t elapsed_time_ms =
             (uint32_t)((xTaskGetTickCount() - animation_start_time) * portTICK_PERIOD_MS);
-        taskENTER_CRITICAL(&oil_pressure_lock);
-        const oil_pressure_sample_t sample = oil_pressure;
-        taskEXIT_CRITICAL(&oil_pressure_lock);
+        taskENTER_CRITICAL(&gauge_sample_lock);
+        const gauge_sample_t sample = gauge_sample;
+        taskEXIT_CRITICAL(&gauge_sample_lock);
         const bool fresh = sample.valid &&
             esp_timer_get_time() - sample.updated_us <
                 (int64_t)CAN_OIL_PRESSURE_TIMEOUT_MS * 1000;
@@ -401,42 +427,44 @@ void app_main(void)
                                                      elapsed_time_ms :
                                                      GAUGE_CYCLE_DURATION_MS - elapsed_time_ms) /
                                          (float)GAUGE_SWEEP_DURATION_MS;
-            gauge_renderer_set_value_immediately(cycle_fraction * GAUGE_RENDERER_MAX_PSI);
+            gauge_renderer_set_value_immediately(cycle_fraction * GAUGE_RENDERER_MAX_VALUE);
         } else if (!startup_sweep_completed) {
-            gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_PSI);
+            gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_VALUE);
             startup_sweep_completed = true;
             zero_hold_start_ms = elapsed_time_ms;
             ESP_LOGI(TAG, "Startup sweep complete; holding zero for %u ms", GAUGE_ZERO_HOLD_MS);
         } else if (!startup_hold_completed) {
-            gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_PSI);
+            gauge_renderer_set_value_immediately(GAUGE_RENDERER_MIN_VALUE);
             if (elapsed_time_ms - zero_hold_start_ms >= GAUGE_ZERO_HOLD_MS) {
                 startup_hold_completed = true;
-                ESP_LOGI(TAG, "Startup zero hold complete; following CAN oil pressure");
+                ESP_LOGI(TAG, "Startup zero hold complete; following CAN %s", GAUGE_SIGNAL_NAME);
             }
         } else if (fresh) {
-            if (!oil_pressure_live) {
-                ESP_LOGI(TAG, "CAN oil pressure live: %.1f PSI", sample.pressure_psi);
+            if (!gauge_live) {
+                ESP_LOGI(TAG, "CAN %s live: %.1f", GAUGE_SIGNAL_NAME, sample.value);
             }
-            oil_pressure_live = true;
-            oil_pressure_stale = false;
-            gauge_renderer_set_value(sample.pressure_psi);
-#if GAUGE_DEMO_WIDGETS_ENABLED
+            gauge_live = true;
+            gauge_stale = false;
+            gauge_renderer_set_value(sample.value);
+#if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
             ESP_ERROR_CHECK(gauge_text_set_float(demo_pressure_readout,
-                                                 sample.pressure_psi,
+                                                 sample.value,
                                                  1));
 #endif
         } else if (sample.valid) {
-            if (!oil_pressure_stale) {
-                ESP_LOGW(TAG, "CAN oil pressure stale (no valid oil message for %u ms); targeting zero",
-                         CAN_OIL_PRESSURE_TIMEOUT_MS);
+            if (!gauge_stale) {
+                ESP_LOGW(TAG, "CAN %s stale (no valid message for %u ms); targeting zero",
+                         GAUGE_SIGNAL_NAME, CAN_OIL_PRESSURE_TIMEOUT_MS);
             }
-            oil_pressure_live = false;
-            oil_pressure_stale = true;
-            gauge_renderer_set_value(GAUGE_RENDERER_MIN_PSI);
+            gauge_live = false;
+            gauge_stale = true;
+            gauge_renderer_set_value(GAUGE_RENDERER_MIN_VALUE);
         }
+#if !defined(GAUGE_TYPE_RPM)
         update_oil_pressure_widgets(&sample, fresh, startup_hold_completed);
+#endif
         if (!sample.valid && startup_hold_completed && !waiting_logged) {
-            ESP_LOGW(TAG, "Waiting for CAN oil pressure; needle at zero");
+            ESP_LOGW(TAG, "Waiting for CAN %s; needle at zero", GAUGE_SIGNAL_NAME);
             waiting_logged = true;
         }
 

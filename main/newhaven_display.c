@@ -17,8 +17,8 @@
 
 static const char *TAG = "newhaven_display";
 
-#if NEWHAVEN_DISPLAY_DSI_DATA_LANES != 2
-#error "The NHD-4.0-480480AF-MSXP requires DSI data lanes 0 and 1."
+#if (NEWHAVEN_DISPLAY_DSI_DATA_LANES != 1) && (NEWHAVEN_DISPLAY_DSI_DATA_LANES != 2)
+#error "The display requires one or two DSI data lanes."
 #endif
 
 #if (NEWHAVEN_DISPLAY_PIXEL_FORMAT != NEWHAVEN_DISPLAY_PIXEL_FORMAT_RGB888) && \
@@ -44,10 +44,6 @@ static const char *TAG = "newhaven_display";
 
 #if !CONFIG_IDF_TARGET_ESP32P4
 #error "This display configuration requires ESP32-P4."
-#endif
-
-#if !CONFIG_ESP32P4_SELECTS_REV_LESS_V3
-#error "This DSI PHY configuration requires the ESP32-P4 pre-v3 SoC family."
 #endif
 
 #if NEWHAVEN_DISPLAY_PIXEL_FORMAT == NEWHAVEN_DISPLAY_PIXEL_FORMAT_RGB888
@@ -220,13 +216,62 @@ esp_err_t newhaven_display_reset(void)
 #endif
 }
 
+#if defined(GAUGE_BOARD_ROUND_21)
+/* NHD-2.1-480480AF-ASXP sequence from the round firmware. */
+static const st7701_lcd_init_cmd_t newhaven_st7701s_init_cmds[] = {
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x13}, 5, 0},
+    {0xEF, (uint8_t []){0x08}, 1, 0},
+    {0x3A, (uint8_t []){0x6F}, 1, 0},
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x10}, 5, 0},
+    {0xC0, (uint8_t []){0x3B, 0x00}, 2, 0},
+    {0xC1, (uint8_t []){0x09, 0x05}, 2, 0},
+    {0xC2, (uint8_t []){0x07, 0x02}, 2, 0},
+    {0xC6, (uint8_t []){0x21}, 1, 0},
+    {0xCC, (uint8_t []){0x30}, 1, 0},
+    {0xB0, (uint8_t []){0xC0, 0x54, 0x5C, 0x0D, 0x51, 0x06, 0x09, 0x08, 0x07, 0x24, 0x03, 0x11, 0x0F, 0xAC, 0xB5, 0x7F}, 16, 0},
+    {0xB1, (uint8_t []){0xC0, 0x54, 0x5C, 0x0E, 0x11, 0x07, 0x0A, 0x09, 0x08, 0x24, 0x04, 0x51, 0x10, 0xAD, 0x75, 0x7F}, 16, 0},
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x11}, 5, 0},
+    {0xB0, (uint8_t []){0x7D}, 1, 0},
+    {0xB1, (uint8_t []){0x33}, 1, 0},
+    {0xB2, (uint8_t []){0x87}, 1, 0},
+    {0xB3, (uint8_t []){0x80}, 1, 0},
+    {0xB5, (uint8_t []){0x45}, 1, 0},
+    {0xB7, (uint8_t []){0x87}, 1, 0},
+    {0xB8, (uint8_t []){0x33}, 1, 0},
+    {0xB9, (uint8_t []){0x10}, 1, 0},
+    {0xBB, (uint8_t []){0x03}, 1, 0},
+    {0xC0, (uint8_t []){0x03}, 1, 0},
+    {0xC1, (uint8_t []){0x78}, 1, 0},
+    {0xC2, (uint8_t []){0x78}, 1, 0},
+    {0xD0, (uint8_t []){0x88}, 1, 0},
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x11}, 5, 0},
+    {0xE0, (uint8_t []){0x00, 0x18, 0x00, 0x00, 0x00, 0x20}, 6, 0},
+    {0xE1, (uint8_t []){0x05, 0xA0, 0x00, 0xA0, 0x04, 0x0A, 0x00, 0xA0, 0x00, 0x44, 0x44}, 11, 0},
+    {0xE2, (uint8_t []){0x11, 0x11, 0x44, 0x44, 0xEA, 0xA0, 0x00, 0x00, 0xE9, 0xA0, 0x00, 0x00}, 12, 0},
+    {0xE3, (uint8_t []){0x00, 0x00, 0x11, 0x11}, 4, 0},
+    {0xE4, (uint8_t []){0x44, 0x44}, 2, 0},
+    {0xE5, (uint8_t []){0x06, 0xE5, 0xD8, 0xA0, 0x08, 0xE7, 0xD8, 0xA0, 0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8, 0xA0}, 16, 0},
+    {0xE6, (uint8_t []){0x00, 0x00, 0x11, 0x11}, 4, 0},
+    {0xE7, (uint8_t []){0x44, 0x44}, 2, 0},
+    {0xE8, (uint8_t []){0x05, 0xE4, 0xD8, 0xA0, 0x07, 0xE6, 0xD8, 0xA0, 0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8, 0xA0}, 16, 0},
+    {0xEB, (uint8_t []){0x02, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x10}, 7, 0},
+    {0xEC, (uint8_t []){0x3D, 0x02, 0x00}, 3, 0},
+    {0xED, (uint8_t []){0x20, 0x76, 0x54, 0x98, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xAB, 0x89, 0x45, 0x67, 0x02}, 16, 0},
+    {0xEF, (uint8_t []){0x08, 0x08, 0x08, 0x45, 0x3F, 0x54}, 6, 0},
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x13}, 5, 0},
+    {0xE8, (uint8_t []){0x00, 0x0E}, 2, 0},
+    {0x11, NULL, 0, 120},
+    {0xE8, (uint8_t []){0x00, 0x0C}, 2, 10},
+    {0xE8, (uint8_t []){0x00, 0x00}, 2, 0},
+    {0xE6, (uint8_t []){0x16, 0x7C}, 2, 0},
+    {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x00}, 5, 0},
+    {0x29, NULL, 0, 120},
+    {0x36, (uint8_t []){0x00}, 1, 0},
+};
+#else
 /*
- * Exact ST7701SN register sequence published by Newhaven for the
- * NHD-4.0-480480AF-MSXP:
+ * Newhaven's NHD-4.0-480480AF-MSXP ST7701SN register sequence:
  * https://support.newhavendisplay.com/hc/en-us/community/posts/39646987900567-Any-initialization-code-for-NHD-4-0-480480AF-MSXP-CTP
- *
- * The published example uses WriteComm/WriteData calls. This project sends
- * those panel-register commands through the native MIPI DSI DBI channel.
  */
 static const st7701_lcd_init_cmd_t newhaven_st7701s_init_cmds[] = {
     {0xFF, (uint8_t []){0x77, 0x01, 0x00, 0x00, 0x13}, 5, 0},
@@ -274,6 +319,7 @@ static const st7701_lcd_init_cmd_t newhaven_st7701s_init_cmds[] = {
     {0x29, NULL, 0, 120},
     {0x36, (uint8_t []){0x00}, 1, 0},
 };
+#endif
 
 esp_err_t newhaven_st7701s_init(esp_lcd_panel_handle_t panel)
 {
@@ -282,7 +328,7 @@ esp_err_t newhaven_st7701s_init(esp_lcd_panel_handle_t panel)
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "Sending Newhaven NHD-4.0-480480AF-MSXP ST7701SN initialization sequence");
+    ESP_LOGI(TAG, "Sending Newhaven %s ST7701 initialization sequence", NEWHAVEN_DISPLAY_MODEL);
     RETURN_ON_ERROR(esp_lcd_panel_init(panel), "send ST7701SN initialization commands");
     RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(panel, true), "send Display On command");
     return ESP_OK;
@@ -298,11 +344,12 @@ esp_err_t newhaven_display_init(newhaven_display_t *display)
     esp_chip_info_t chip_info;
     esp_chip_info(&chip_info);
     if (chip_info.model != CHIP_ESP32P4 ||
-        chip_info.revision < 100 ||
-        chip_info.revision >= 300) {
+        chip_info.revision < CONFIG_ESP32P4_REV_MIN_FULL ||
+        chip_info.revision > CONFIG_ESP32P4_REV_MAX_FULL) {
         ESP_LOGE(TAG, "Unsupported chip/revision: model=%d revision=%u; "
-                 "this build requires ESP32-P4 revision v1.x or v2.x",
-                 chip_info.model, (unsigned int)chip_info.revision);
+                 "this build supports ESP32-P4 revisions %d through %d",
+                 chip_info.model, (unsigned int)chip_info.revision,
+                 CONFIG_ESP32P4_REV_MIN_FULL, CONFIG_ESP32P4_REV_MAX_FULL);
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -327,18 +374,17 @@ esp_err_t newhaven_display_init(newhaven_display_t *display)
 
     RETURN_ON_ERROR(newhaven_display_reset(), "hardware reset");
 
-    ESP_LOGI(TAG, "Creating two-lane MIPI DSI bus on data lanes 0 and 1");
+    ESP_LOGI(TAG, "Creating %d-lane MIPI DSI bus", NEWHAVEN_DISPLAY_DSI_DATA_LANES);
     ESP_LOGI(TAG, "DSI clock lane: %s",
              NEWHAVEN_DISPLAY_DSI_CLOCK_FORCE_HS ? "continuous HS (clock test)" : "automatic HS/LP");
     const esp_lcd_dsi_bus_config_t dsi_bus_config = {
         .bus_id = NEWHAVEN_DISPLAY_DSI_BUS_ID,
         .num_data_lanes = NEWHAVEN_DISPLAY_DSI_DATA_LANES,
-        /*
-         * ESP32-P4 v1.x uses the legacy DSI PHY implementation, which does
-         * not accept the v3+ XTAL default. PLL_F20M is ESP-IDF's documented
-         * legacy default and is valid on the connected v1.3 board.
-         */
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
         .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT_LEGACY,
+#else
+        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT,
+#endif
         .lane_bit_rate_mbps = NEWHAVEN_DISPLAY_DSI_LANE_BIT_RATE_MBPS,
         .flags.clock_lane_force_hs = NEWHAVEN_DISPLAY_DSI_CLOCK_FORCE_HS,
     };

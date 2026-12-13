@@ -15,8 +15,12 @@
 #define GAUGE_RENDERER_NEEDLE_PIVOT_X         5
 #define GAUGE_RENDERER_NEEDLE_PIVOT_Y         200
 #define GAUGE_RENDERER_SMOOTHING_COEFFICIENT  0.18f
-#define GAUGE_RENDERER_MIN_PSI                0.0f
-#define GAUGE_RENDERER_MAX_PSI                150.0f
+#define GAUGE_RENDERER_MIN_VALUE              0.0f
+#if defined(GAUGE_TYPE_RPM)
+#define GAUGE_RENDERER_MAX_VALUE              6000.0f
+#else
+#define GAUGE_RENDERER_MAX_VALUE              150.0f
+#endif
 #define GAUGE_RENDERER_START_ANGLE_DEG        225.0f
 #define GAUGE_RENDERER_END_ANGLE_DEG          -45.0f
 

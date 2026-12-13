@@ -111,11 +111,11 @@ static void free_needle_pixels(void)
 
 static float clamp_value(float value)
 {
-    if (value < GAUGE_RENDERER_MIN_PSI) {
-        return GAUGE_RENDERER_MIN_PSI;
+    if (value < GAUGE_RENDERER_MIN_VALUE) {
+        return GAUGE_RENDERER_MIN_VALUE;
     }
-    if (value > GAUGE_RENDERER_MAX_PSI) {
-        return GAUGE_RENDERER_MAX_PSI;
+    if (value > GAUGE_RENDERER_MAX_VALUE) {
+        return GAUGE_RENDERER_MAX_VALUE;
     }
     return value;
 }
@@ -545,10 +545,10 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     }
     portENTER_CRITICAL(&s_state_lock);
     s_gauge_state = (gauge_state_t) {
-        .target_value = GAUGE_RENDERER_MIN_PSI,
-        .displayed_value = GAUGE_RENDERER_MIN_PSI,
-        .min_value = GAUGE_RENDERER_MIN_PSI,
-        .max_value = GAUGE_RENDERER_MAX_PSI,
+        .target_value = GAUGE_RENDERER_MIN_VALUE,
+        .displayed_value = GAUGE_RENDERER_MIN_VALUE,
+        .min_value = GAUGE_RENDERER_MIN_VALUE,
+        .max_value = GAUGE_RENDERER_MAX_VALUE,
         .start_angle_deg = GAUGE_RENDERER_START_ANGLE_DEG,
         .end_angle_deg = GAUGE_RENDERER_END_ANGLE_DEG,
     };
@@ -645,8 +645,8 @@ esp_err_t gauge_renderer_set_smoothing_coefficient(float coefficient)
 float gauge_value_to_angle(float value)
 {
     const float clamped = clamp_value(value);
-    const float fraction = (clamped - GAUGE_RENDERER_MIN_PSI) /
-                           (GAUGE_RENDERER_MAX_PSI - GAUGE_RENDERER_MIN_PSI);
+    const float fraction = (clamped - GAUGE_RENDERER_MIN_VALUE) /
+                           (GAUGE_RENDERER_MAX_VALUE - GAUGE_RENDERER_MIN_VALUE);
     return GAUGE_RENDERER_START_ANGLE_DEG +
            fraction * (GAUGE_RENDERER_END_ANGLE_DEG - GAUGE_RENDERER_START_ANGLE_DEG);
 }

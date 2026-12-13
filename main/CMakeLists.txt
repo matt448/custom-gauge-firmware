@@ -1,3 +1,9 @@
+if(GAUGE_TYPE STREQUAL "rpm")
+    set(gauge_face "../assets/engine_rpm.rgb565")
+else()
+    set(gauge_face "../assets/oil_pressure.rgb565")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -23,10 +29,16 @@ idf_component_register(
         soc
         esp_driver_twai
     EMBED_FILES
-        "../assets/oil_pressure_gauge.rgb565"
+        "${gauge_face}"
         "../assets/needle.rgba8888"
 )
 
+if(GAUGE_BOARD STREQUAL "round-21")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE GAUGE_BOARD_ROUND_21=1)
+endif()
+if(GAUGE_TYPE STREQUAL "rpm")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE GAUGE_TYPE_RPM=1)
+endif()
 idf_component_get_property(lvgl_port_dir espressif__esp_lvgl_port COMPONENT_DIR)
 idf_component_get_property(lvgl_port_version espressif__esp_lvgl_port COMPONENT_VERSION)
 idf_component_get_property(esp_lcd_dir esp_lcd COMPONENT_DIR)

@@ -1,20 +1,21 @@
-# Newhaven NHD-4.0-480480AF-MSXP ESP32-P4 gauge driver
+# Newhaven ESP32-P4 gauge driver
 
-Native ESP-IDF firmware for the 4.0-inch Newhaven NHD-4.0-480480AF-MSXP gauge
-driver board. The 480 x 480 ST7701SN LCD uses both ESP32-P4 MIPI DSI data
-lanes; GPIO9 controls its active-low RESETX signal and GPIO8 supplies a PWM
-DIM signal to the TPS92511DDA backlight driver.
+Native ESP-IDF firmware for the 4.0-inch square Newhaven
+NHD-4.0-480480AF-MSXP and 2.1-inch round NHD-2.1-480480AF-ASXP gauge boards.
+Both use a 480 x 480 panel, GPIO9 for active-low RESETX, GPIO8 for the
+TPS92511 DIM input, and GPIO5/GPIO6 for CAN TX/RX. The round profile is
+for the current Fusion board; the GPIO2 reset in the old round firmware
+does not apply.
 
 ## ESP-IDF requirement
 
-This project was written and checked against **ESP-IDF v6.0.2**. The connected
-ESP32-P4 is revision v1.3, so `sdkconfig.defaults` selects the mutually
-exclusive pre-v3 SoC family with `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y` and a
-minimum revision of v1.0. Pre-v3 silicon requires the 360 MHz CPU setting,
-which is also pinned in the defaults. Its legacy DSI PHY requires the
-`PLL_F20M` reference clock; the application selects ESP-IDF's
-`MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT_LEGACY` rather than the v3+ XTAL default.
-It uses the native `esp_lcd` MIPI DSI APIs:
+This project uses **ESP-IDF v6.0.2**. The square board's ESP32-P4 is
+revision v1.3, so the shared defaults retain pre-v3 support, a v1.0 minimum,
+and a 360 MHz CPU. The current round board is revision v3.2; its preset
+overrides those settings for v3.1 or later and 400 MHz. ESP-IDF treats the
+two revision families as mutually incompatible. The driver selects the
+legacy `PLL_F20M` DSI PHY reference clock for pre-v3 and the XTAL default
+for v3. It uses the native `esp_lcd` MIPI DSI APIs:
 
 - `esp_lcd_new_dsi_bus()`
 - `esp_lcd_new_panel_io_dbi()`
@@ -26,16 +27,56 @@ The reference installed example is
 
 ## Build, flash, and monitor
 
-Open an ESP-IDF shell with ESP-IDF v6.0.2 active, then run:
+Open an ESP-IDF PowerShell with ESP-IDF v6.0.2 active and run from the project
+root. The script asks for the board, gauge, and COM port. It builds first and
+flashes only if the build succeeds:
 
-```text
-idf.py set-target esp32p4
-idf.py build
-idf.py -p COMx flash monitor
+```powershell
+.\tools\build-and-flash.ps1
 ```
 
-Replace `COMx` with the serial port selected for the Waveshare ESP32-P4-WIFI6
-board. Exit the monitor with `Ctrl+]`.
+There is no default board or gauge: in a fresh ESP-IDF shell, plain
+`idf.py build` fails with selection instructions. An IDE-selected preset or
+an existing CMake cache can reuse earlier choices; the script always asks.
+The board presets have separate build directories and sdkconfig
+files generated from `sdkconfig.defaults` and the round-specific overrides.
+Both use 16 MB flash, the same PSRAM settings, and the same partition table.
+The ESP-IDF extension may need its reconfigure task after changing presets
+or preset settings.
+
+For manual builds, explicitly choose a board preset and gauge type. Oil
+pressure always uses Simplified Dash Generic Sensor 1; verify the ECU
+assignment and units before using the reading. Previously cached
+`GAUGE_OIL_SENSOR` selections are ignored and removed on reconfiguration.
+
+```powershell
+# 4-inch square, oil pressure from Generic Sensor 1
+idf.py --preset square-40 -DGAUGE_TYPE=oil-pressure build
+# Replace COMx with the board's serial port
+idf.py --preset square-40 -DGAUGE_TYPE=oil-pressure -p COMx flash monitor
+
+# 2.1-inch round, engine RPM
+idf.py --preset round-21 -DGAUGE_TYPE=rpm build
+idf.py --preset round-21 -DGAUGE_TYPE=rpm -p COMx flash monitor
+```
+
+Exit the monitor with `Ctrl+]`. `GAUGE_BOARD` selects `square-40` or
+`round-21`; other values fail configuration.
+
+The round profile uses one DSI lane at 500 Mbps, an 18 MHz pixel clock,
+horizontal front/back/sync timings of 40/60/20 and vertical timings of
+10/10/6. The square profile retains its two lanes, 25 MHz clock, forced-HS
+clock lane and existing timings. Both use unscaled 480 x 480
+artwork, the same needle pivot, renderer, CAN receiver, startup sweep, and backlight
+fade. The round panel physically clips the corners; there is no software mask.
+The top-left warning at (24, 24) and top-right readout at (400, 24) may be
+clipped. Check both on hardware before relying on them.
+
+Round-board bench tests remain necessary: panel initialization, color and
+orientation; LVGL refresh and tearing; readout and warning visibility;
+backlight startup fade; and CAN-driven needle movement and timeout behavior.
+SW1 positions 1-6 are active-low GPIO31, GPIO30, GPIO29, GPIO28, GPIO27,
+and GPIO26; gauge selection is not implemented.
 
 ## Flash storage and partitions
 
@@ -94,7 +135,7 @@ CANH/CANL. Do not add a third terminator merely because another gauge is added.
 
 [`main/can_config.h`](main/can_config.h) centralizes GPIOs, **500000 bit/s
 Classical CAN**, operating mode, diagnostic rate, bounded queue sizes, and the
-future MegaSquirt decoder's realtime base ID. There is no CAN FD data-phase
+MegaSquirt realtime base ID. There is no CAN FD data-phase
 configuration or bitrate switching.
 
 Default `CAN_LISTEN_ONLY=0` is **normal CAN mode**. There are no application
@@ -111,13 +152,13 @@ listen-only gauge alone are not a correctly acknowledged network.
 The receiver starts once after gauge-renderer initialization. A separate
 priority-1 task receives/processes CAN without waiting in the rendering loop.
 The full three-second startup sweep always completes, even if CAN traffic
-is already present, followed by a one-second hold at zero. Reception continues
-during the sweep and hold; afterward the
-smoothed needle follows the latest fresh CAN oil pressure. If no message
-arrives, the sweep finishes at zero. After two seconds without a valid oil-pressure
+is already present, followed by a 750 ms hold at zero. Reception continues
+during the sweep and hold; afterward the smoothed needle follows the selected
+fresh CAN value. If no message
+arrives, the sweep finishes at zero. After two seconds without a valid gauge
 message, the target returns to zero and a warning is logged once; reception
 of a fresh value logs recovery and resumes tracking. Zero on timeout is a
-fallback, not a confirmed pressure measurement. The production readout shows
+fallback, not a confirmed measurement. The oil-pressure readout shows
 the latest fresh PSI value rounded to a whole number only after the startup
 sweep and zero hold both finish (or `--` during the sweep and hold, before the
 first sample, or when stale),
@@ -125,6 +166,7 @@ with `PSI` in a separate fixed-position label. A separate indicator blinks red
 immediately while waiting for the first sample and after two seconds without
 a subsequent valid sample; it glows amber below 10 PSI and solid red below
 5 PSI. Stale takes precedence over pressure thresholds.
+The RPM gauge has no digital readout or warning indicator.
 CAN startup failure is logged and published as `CAN_RECEIVER_FAILED`, not
 passed to `ESP_ERROR_CHECK`, so the gauge continues rendering. Missing traffic
 is a valid idle state, not an initialization failure.
@@ -200,11 +242,15 @@ the module does not interpret silence as a particular wiring fault.
   initialization errors and frame/drop/error counts, for a future UI.
 
 [`main/ms3_decoder.c`](main/ms3_decoder.c) decodes **standard ID `0x5EB`**,
-exactly eight payload bytes, with generic sensor 1 in bytes 2-3 as a signed
-big-endian integer divided by ten. The simulator maps that value to **PSI**;
-this mapping is not a universal ECU oil-pressure assignment. Extended, RTR,
-wrong-ID, and wrong-length frames do not update the reading or its timeout.
+exactly eight payload bytes, with Generic Sensor 1 in bytes 2-3 as a signed
+big-endian integer divided by ten. The C-10 tune assigns oil pressure in
+**PSI** to this sensor; that assignment is not universal. Generic Sensor 2
+in bytes 4-5 carries fuel pressure with the same scaling, but the firmware
+does not currently decode or display it. Extended, RTR, wrong-ID, and
+wrong-length frames do not update the oil reading or its timeout.
 Values outside the face's 0-150 PSI range are clamped by the renderer.
+The RPM gauge decodes standard ID `0x5E8` bytes 2-3 as unsigned big-endian
+RPM and clamps the needle to 0-6000 RPM.
 Freshness uses local task processing time, not the controller timestamp's
 potentially different clock origin. Configure the ID and two-second timeout
 in [`main/can_config.h`](main/can_config.h).
@@ -217,10 +263,11 @@ DCS reads previously forced command mode and blanked the display.
 Reception does **not** enable broadcasting on the ECU. Use the actual MS3 Pro
 **1.6.2 ECU definition** in TunerStudio and back up the tune before changing ECU
 settings. For the needle decoder, use **Simplified Dash Broadcasting** and
-confirm generic sensor 1 represents oil pressure in PSI, encoded times ten,
-with the sensor message on standard ID `0x5EB`. The simulator already uses
-this mapping and sweeps 60-70 PSI. Confirm the ECU's sensor assignment and
-units before treating it as a live oil-pressure source.
+confirm Generic Sensor 1 is Analog 1 oil pressure in PSI, encoded times ten.
+The C-10 assigns Analog 2 fuel pressure to Generic Sensor 2. See the
+[C-10 CAN reference](docs/ms3pro-c10-can-broadcasting.md) for the wiring,
+tune, and dual-wideband configuration. Confirm sensor assignments and units
+before treating the values as live pressures.
 
 The two broadcast formats are different:
 
@@ -229,10 +276,10 @@ The two broadcast formats are different:
   values and the realtime group's documented layout.
 - Simplified Dash Broadcasting uses a different, fixed dash layout and its own
   default base identifiers. Do not apply realtime group offsets, scalings, or
-  channel mappings to those frames. Only the generic-sensor-1 mapping described
-  above is currently decoded.
-- `CAN_MS_REALTIME_BASE_ID` is configurable reference metadata for a future
-  decoder; changing it neither configures the ECU nor restricts raw reception.
+  channel mappings to those frames. Only the RPM and oil-pressure mappings
+  described above are currently decoded.
+- `CAN_MS_REALTIME_BASE_ID` is reported in diagnostics; changing it neither
+  configures the ECU nor restricts raw reception.
 
 To run the MS3 simulator, install its dependencies from the repository root:
 
@@ -241,16 +288,20 @@ python -m pip install -r tools\requirements-ms3.txt
 python tools\ms3_simulator.py
 ```
 
+The simulator sends only the `0x5E8` and `0x5EB` frames at approximately
+20 Hz. Oil sweeps from 50 to 55 PSI, and fuel is fixed at 43.5 PSI.
+
 In TunerStudio's **CAN-bus/Testmodes** menu (wording depends on the loaded ECU
 definition), enable **Simplified Dash Broadcasting**, select a nonzero rate
 (for example 20 Hz if offered), and verify the actual sensor payload against
 the mapping above. Exact menu labels depend on the loaded definition.
 
-For raw diagnostics of **CAN Realtime Data Broadcasting** instead (these
-messages do not drive the needle), open that separate dialog:
+For dual-wideband AFR, the C-10 reference calls for **CAN Realtime Data
+Broadcasting** group 31 in that separate dialog. Group 13 is not needed for
+the pressure gauges:
 
 1. Enable realtime broadcasting; set/confirm the base identifier as **1520**,
-   or choose another valid standard-ID base and match the firmware reference.
+   or choose another valid standard-ID base and account for it when inspecting frames.
    Keep the ECU's CAN-node ID separate from this broadcast base.
 2. Enable the documented realtime data groups you want to inspect and choose
    a nonzero broadcast rate. Start with a small selection at a modest rate
@@ -263,10 +314,10 @@ messages do not drive the needle), open that separate dialog:
    sampled CAN logs before selecting/scaling any sensor channel.
 
 Reference: [MegaSquirt CAN broadcast protocol](https://www.msextra.com/doc/pdf/Megasquirt_CAN_Broadcast.pdf)
-and the matching MS3 Pro 1.6.2/TunerStudio ECU definition. Realtime oil-pressure
-groups and other sensor mappings are not decoded.
+and the matching MS3 Pro 1.6.2/TunerStudio ECU definition. Realtime data,
+including group 31, is not currently decoded by this firmware.
 
-## Required hardware wiring
+## 4-inch square hardware wiring
 
 | LCD FFC pin | Function | Connection |
 | --- | --- | --- |
@@ -291,8 +342,9 @@ pin directly to an ESP32-P4 GPIO.
 
 ## Configuration
 
-All panel settings are in [`main/display_config.h`](main/display_config.h).
-RESETX on FFC pin 15 is configured for ESP32-P4 GPIO9, and
+Panel profiles and shared display settings are in
+[`main/display_config.h`](main/display_config.h).
+On the square panel, RESETX on FFC pin 15 is configured for GPIO9, and
 `NEWHAVEN_DISPLAY_RESET_GPIO_CONFIGURED` is enabled.
 
 The reset sequence drives RESETX high, drives it low for 10 ms, releases it
@@ -396,8 +448,9 @@ With `NEWHAVEN_DISPLAY_DIAGNOSTICS` enabled, `dsi_host_diag` logs read-only
 snapshots after DSI bus creation and after panel initialization. When the
 optional visual tests are enabled, snapshots also run during hardware color
 bars and the red framebuffer test. No framebuffer synchronization
-changes are made. The existing initialization, GPIOs, two lanes at 500 Mbps,
-25 MHz RGB888 video, forced-HS clock mode, and video timings are unchanged.
+changes are made. The square profile retains its existing initialization,
+GPIOs, two lanes at 500 Mbps, 25 MHz RGB888 video, forced-HS clock mode,
+and video timings.
 
 The implementation uses the installed ESP-IDF 6.0.2 `soc` register structures.
 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` selects `register/hw_ver1` in IDF's
@@ -454,14 +507,14 @@ Sampling uses the existing test intervals; the normal gauge resumes afterward.
 
 For example, a positive framebuffer delta means the host/DMA pipeline is
 advancing; it does **not** prove the LCD received/displayed a frame. At the
-configured timing, roughly 60 callbacks per second is plausible during normal
+square timing, roughly 60 callbacks per second is plausible during normal
 framebuffer scanout, not a pass/fail threshold. A zero delta during host
 patterns can be expected: IDF disables bridge DPI output while its host pattern
 generator bypasses the bridge, so DMA completions can slow or stop. A small
 nonzero pattern delta can include in-flight DMA. Check callback registration,
 mode, PLL lock, FIFO/bridge state, and the test stage before interpreting zeros.
 
-## Video timing and lane configuration
+## Square video timing and lane configuration
 
 | Setting | Value |
 | --- | ---: |
@@ -484,13 +537,13 @@ ESP-IDF v6.0.2 uses burst video with sync pulses. Video blanking permits
 low-power transitions by default. These are driver defaults, not requirements
 established by the Newhaven timing table.
 
-### DSI clock A/B test
+### Square DSI clock A/B test
 
 `NEWHAVEN_DISPLAY_DSI_CLOCK_FORCE_HS` in `main/display_config.h` selects the
 clock-lane experiment:
 
-- `0`: automatic HS/LP clock transitions (the previous black-screen baseline).
-- `1`: continuous high-speed clock (the current test).
+- `0`: automatic HS/LP clock transitions (the round profile default).
+- `1`: continuous high-speed clock (the square profile default).
 
 Rebuild and flash after changing this setting. The boot log identifies the
 selected mode. Leave the lane rate, video timing, low-power blanking settings,
@@ -514,8 +567,9 @@ Its MIPI initialization routine transmits each entry over the native DSI
 command channel with `esp_lcd_panel_io_tx_param()`; no external SPI wiring is
 used.
 
-[`newhaven_display.c`](main/newhaven_display.c) contains the exact ST7701SN
-register sequence published by Newhaven for this panel:
+[`newhaven_display.c`](main/newhaven_display.c) contains the square ST7701SN
+register sequence published by Newhaven for that panel, and the round ST7701S
+sequence from the earlier round firmware:
 
 <https://support.newhavendisplay.com/hc/en-us/community/posts/39646987900567-Any-initialization-code-for-NHD-4-0-480480AF-MSXP-CTP>
 
@@ -539,11 +593,11 @@ With the Newhaven initialization sequence:
 I (....) backlight: Configured TPS92511DDA DIM PWM on GPIO8 at 20000 Hz
 I (....) main: Starting Newhaven NHD-4.0-480480AF-MSXP bring-up
 I (....) newhaven_display: Configuring and resetting RESETX
-I (....) newhaven_display: Creating two-lane MIPI DSI bus on data lanes 0 and 1
+I (....) newhaven_display: Creating 2-lane MIPI DSI bus
 I (....) newhaven_display: Creating MIPI DSI command interface
 I (....) newhaven_display: Creating 480x480 MIPI DSI ST7701SN panel with 2 framebuffer(s)
 I (....) newhaven_display: Initializing ST7701SN controller
-I (....) newhaven_display: Sending Newhaven NHD-4.0-480480AF-MSXP ST7701SN initialization sequence
+I (....) newhaven_display: Sending Newhaven NHD-4.0-480480AF-MSXP ST7701 initialization sequence
 ```
 
 The backlight is initialized at zero duty before display initialization. After
@@ -568,16 +622,16 @@ control, a smooth approximately three-second fade, steady full brightness
 afterward, and uninterrupted CAN processing and gauge animation.
 
 The driver then starts MIPI DSI video output and initializes LVGL to display
-the supplied needle sprite over the embedded oil-pressure face at
-[`assets/oil_pressure_gauge.rgb565`](assets/oil_pressure_gauge.rgb565). The
+the supplied needle sprite over the selected embedded gauge face. The
 face is a centered 480 x 480, little-endian RGB565 image (460,800 bytes); its
 source PNG may be smaller than the display. The needle is an RGBA8888 sprite.
-Install the image converter's dependencies and generate both embedded assets
+Install the image converter's dependencies and generate the embedded assets
 from their source PNGs from the repository root:
 
 ```powershell
 python -m pip install -r tools\requirements-image-converter.txt
-python tools\png_to_rgb565.py assets\oil_pressure_gauge.png --canvas-size 480 -o assets\oil_pressure_gauge.rgb565
+python tools\png_to_rgb565.py assets\oil_pressure.png --canvas-size 480 -o assets\oil_pressure.rgb565
+python tools\png_to_rgb565.py assets\engine_rpm.png --canvas-size 480 -o assets\engine_rpm.rgb565
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
@@ -590,9 +644,10 @@ LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
 
 ## Gauge animation
 
-The application starts with a synthetic sweep from 0 to 150 PSI over
-approximately 1.5 seconds and returns to 0 PSI over the next 1.5 seconds.
-CAN oil pressure takes control only after the full sweep and a one-second
+The application starts with a synthetic sweep from zero to the selected
+face's maximum (150 PSI or 6000 RPM) over approximately 1.5 seconds and
+returns to zero over the next 1.5 seconds.
+The selected CAN value takes control only after the full sweep and a 750 ms
 hold at zero complete, using
 the latest fresh reading received during or after startup. The renderer smooths subsequent
 needle movement with the existing 0.18-per-30-FPS smoothing coefficient,
@@ -602,8 +657,8 @@ displayed value directly to reach both endpoints exactly.
 
 The needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
 from its top edge. It therefore has a 200-pixel forward length and a 49-pixel
-counterweight. Values map linearly from 0 PSI at 225 degrees (lower-left) to
-150 PSI at -45 degrees (lower-right), following the face's counterclockwise
+counterweight. Values map linearly from zero at 225 degrees (lower-left) to
+the face maximum at -45 degrees (lower-right), following the face's counterclockwise
 scale. LVGL's clockwise image rotation is mapped from the existing Cartesian
 gauge angles, retaining the same sweep direction and pivot. The image
 transformation anti-aliasing flag is enabled; the needle is converted once at
@@ -620,7 +675,7 @@ not call LVGL. The LVGL task owns image, label, and warning objects. Public
 text and warning APIs update small fixed-size models that the LVGL timer
 applies, so routine updates do not allocate memory.
 
-The production oil-pressure readout and warning indicator are always enabled;
+The oil-pressure readout and warning indicator are enabled for the oil gauge;
 their values and state are evaluated in the application task and sent through
 the thread-safe model APIs. LVGL objects are created/updated only by the LVGL
 task. The optional demo widgets remain behind `GAUGE_DEMO_WIDGETS_ENABLED`,
