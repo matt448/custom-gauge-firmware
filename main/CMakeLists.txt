@@ -1,5 +1,7 @@
 if(GAUGE_TYPE STREQUAL "rpm")
     set(gauge_face "../assets/engine_rpm.rgb565")
+elseif(GAUGE_TYPE STREQUAL "voltage")
+    set(gauge_face "../assets/voltage.rgb565")
 else()
     set(gauge_face "../assets/oil_pressure.rgb565")
 endif()
@@ -10,6 +12,7 @@ idf_component_register(
         "backlight.c"
         "can_receiver.c"
         "gauge_renderer.c"
+        "gauge_warning.c"
         "ms3_decoder.c"
         "newhaven_display.c"
         "newhaven_display_diagnostics.c"
@@ -38,6 +41,8 @@ if(GAUGE_BOARD STREQUAL "round-21")
 endif()
 if(GAUGE_TYPE STREQUAL "rpm")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE GAUGE_TYPE_RPM=1)
+elseif(GAUGE_TYPE STREQUAL "voltage")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE GAUGE_TYPE_VOLTAGE=1)
 endif()
 idf_component_get_property(lvgl_port_dir espressif__esp_lvgl_port COMPONENT_DIR)
 idf_component_get_property(lvgl_port_version espressif__esp_lvgl_port COMPONENT_VERSION)

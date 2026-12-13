@@ -761,6 +761,37 @@ esp_err_t gauge_text_set_text(gauge_text_t *text, const char *value)
     return set_text_value(text, value);
 }
 
+esp_err_t gauge_text_update_many(const gauge_text_update_t *updates, size_t count)
+{
+    if (updates == NULL || count == 0) {
+        ESP_LOGE(TAG, "Text updates are empty");
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (updates[i].text == NULL || updates[i].value == NULL) {
+            ESP_LOGE(TAG, "Text update contains a null widget or value");
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (strlen(updates[i].value) >= sizeof(updates[i].text->pending_value)) {
+            ESP_LOGE(TAG, "Text update exceeds the widget buffer");
+            return ESP_ERR_INVALID_SIZE;
+        }
+    }
+    if (s_widget_lock == NULL ||
+        xSemaphoreTake(s_widget_lock, portMAX_DELAY) != pdTRUE) {
+        ESP_LOGE(TAG, "Unable to acquire the graphics model mutex");
+        return ESP_ERR_INVALID_STATE;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        gauge_text_t *text = updates[i].text;
+        memcpy(text->pending_value, updates[i].value, strlen(updates[i].value) + 1);
+        text->visible = updates[i].visible;
+        text->dirty = true;
+    }
+    xSemaphoreGive(s_widget_lock);
+    return ESP_OK;
+}
+
 esp_err_t gauge_text_set_integer(gauge_text_t *text, int32_t value)
 {
     if (text == NULL) {
