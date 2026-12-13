@@ -19,7 +19,7 @@
 #if defined(GAUGE_TYPE_RPM)
 #define GAUGE_RENDERER_MAX_VALUE              6000.0f
 #else
-#define GAUGE_RENDERER_MAX_VALUE              150.0f
+#define GAUGE_RENDERER_MAX_VALUE              120.0f
 #endif
 #define GAUGE_RENDERER_START_ANGLE_DEG        225.0f
 #define GAUGE_RENDERER_END_ANGLE_DEG          -45.0f

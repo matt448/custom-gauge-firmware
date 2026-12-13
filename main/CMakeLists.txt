@@ -88,8 +88,10 @@ math(EXPR lvgl_port_invalid_dsi_callback_count
 math(EXPR lvgl_port_valid_dsi_callback_count
     "(${lvgl_port_source_length} - ${lvgl_port_without_valid_length}) / ${lvgl_port_valid_assignment_length}")
 
-if(lvgl_port_invalid_dsi_callback_count EQUAL 2 AND
-   lvgl_port_valid_dsi_callback_count EQUAL 0)
+if((lvgl_port_invalid_dsi_callback_count EQUAL 2 AND
+    lvgl_port_valid_dsi_callback_count EQUAL 0) OR
+   (lvgl_port_invalid_dsi_callback_count EQUAL 1 AND
+    lvgl_port_valid_dsi_callback_count EQUAL 1))
     string(REPLACE "${lvgl_port_invalid_dsi_assignment}"
         "${lvgl_port_valid_dsi_assignment}" lvgl_port_dsi_source_text
         "${lvgl_port_dsi_source_text}")

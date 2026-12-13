@@ -17,6 +17,7 @@
       "binaryDir": "build\\square-40",
       "cacheVariables": {
         "GAUGE_BOARD": "square-40",
+        "IDF_TARGET": "esp32p4",
         "SDKCONFIG": "build\\square-40\\sdkconfig"
       },
       "vendor": {
@@ -25,7 +26,7 @@
           "settings": [
             {
               "type": "compileArgs",
-              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=square-40"]
+              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=square-40", "-DIDF_TARGET=esp32p4"]
             }
           ]
         }
@@ -38,6 +39,7 @@
       "binaryDir": "build\\round-21",
       "cacheVariables": {
         "GAUGE_BOARD": "round-21",
+        "IDF_TARGET": "esp32p4",
         "SDKCONFIG": "build\\round-21\\sdkconfig.v3",
         "SDKCONFIG_DEFAULTS": "sdkconfig.defaults;sdkconfig.defaults.round-21"
       },
@@ -47,7 +49,7 @@
           "settings": [
             {
               "type": "compileArgs",
-              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=round-21"]
+              "value": ["-G", "Ninja", "-DPYTHON_DEPS_CHECKED=1", "-DESP_PLATFORM=1", "-DGAUGE_BOARD=round-21", "-DIDF_TARGET=esp32p4"]
             }
           ]
         }

@@ -33,7 +33,10 @@ The reference installed example is
 
 Open an ESP-IDF PowerShell with ESP-IDF v6.0.2 active and run from the project
 root. The script asks for the board, gauge, and COM port. It builds first and
-flashes only if the build succeeds:
+flashes only if the build succeeds. It temporarily sets `IDF_TARGET` to
+`esp32p4` and restores the previous shell value when finished. If a board's
+existing build targets a different chip, the script moves that build to a
+timestamped backup and creates a fresh configuration:
 
 ```powershell
 .\tools\build-and-flash.ps1
@@ -47,6 +50,19 @@ files generated from `sdkconfig.defaults` and the round-specific overrides.
 Both use 16 MB flash, the same PSRAM settings, and the same partition table.
 The ESP-IDF extension may need its reconfigure task after changing presets
 or preset settings.
+
+Both presets select the ESP32-P4 target. For manual builds, if a previous
+build selected a different target, back up any settings you need from that
+board's build directory, then regenerate it with, for example:
+
+```powershell
+$env:IDF_TARGET = 'esp32p4'
+idf.py --preset round-21 -DGAUGE_TYPE=oil-pressure set-target esp32p4
+```
+
+`set-target` cleans the selected build directory and its generated sdkconfig.
+For manual builds, ensure the shell's `IDF_TARGET` is `esp32p4`; it takes
+precedence over the preset.
 
 For manual builds, explicitly choose a board preset and gauge type. Oil
 pressure always uses Simplified Dash Generic Sensor 1; verify the ECU
@@ -73,8 +89,9 @@ horizontal front/back/sync timings of 40/60/20 and vertical timings of
 clock lane and existing timings. Both use unscaled 480 x 480
 artwork, the same needle pivot, renderer, CAN receiver, startup sweep, and backlight
 fade. The round panel physically clips the corners; there is no software mask.
-The top-left warning at (24, 24) and top-right readout at (400, 24) may be
-clipped. Check both on hardware before relying on them.
+The warning indicator is centered at (240, 150), above the needle pivot.
+The top-right readout at (400, 24) may be clipped. Check both on hardware
+before relying on them.
 
 Round-board bench tests remain necessary: panel initialization, color and
 orientation; LVGL refresh and tearing; readout and warning visibility;
@@ -169,8 +186,11 @@ first sample, or when stale),
 with `PSI` in a separate fixed-position label. A separate indicator blinks red
 immediately while waiting for the first sample and after two seconds without
 a subsequent valid sample; it glows amber below 10 PSI and solid red below
-5 PSI. Stale takes precedence over pressure thresholds.
-The RPM gauge has no digital readout or warning indicator.
+5 PSI. The RPM gauge uses the same indicator: it blinks red when data is
+missing or stale, glows yellow from 5000 to below 5500 RPM, and is solid red
+at 5500 RPM and above, including above the face's 6000 RPM maximum. It is
+hidden below 5000 RPM. Stale takes precedence over thresholds for both
+gauges. The RPM gauge has no digital readout.
 CAN startup failure is logged and published as `CAN_RECEIVER_FAILED`, not
 passed to `ESP_ERROR_CHECK`, so the gauge continues rendering. Missing traffic
 is a valid idle state, not an initialization failure.
@@ -252,7 +272,9 @@ big-endian integer divided by ten. The C-10 tune assigns oil pressure in
 in bytes 4-5 carries fuel pressure with the same scaling, but the firmware
 does not currently decode or display it. Extended, RTR, wrong-ID, and
 wrong-length frames do not update the oil reading or its timeout.
-Values outside the face's 0-150 PSI range are clamped by the renderer.
+Values outside the face's 0-120 PSI range are clamped by the renderer, so the
+needle remains at full scale for readings above 120 PSI. The CAN input and
+digital readout still use the full 0-150 PSI sensor range.
 The RPM gauge decodes standard ID `0x5E8` bytes 2-3 as unsigned big-endian
 RPM and clamps the needle to 0-6000 RPM.
 Freshness uses local task processing time, not the controller timestamp's
@@ -636,10 +658,13 @@ from their source PNGs from the repository root:
 python -m pip install -r tools\requirements-image-converter.txt
 python tools\png_to_rgb565.py assets\oil_pressure.png --canvas-size 480 -o assets\oil_pressure.rgb565
 python tools\png_to_rgb565.py assets\engine_rpm.png --canvas-size 480 -o assets\engine_rpm.rgb565
+python tools\png_to_rgb565.py assets\voltage.png --canvas-size 480 -o assets\voltage.rgb565
+python tools\png_to_rgb565.py assets\water_temp.png --canvas-size 480 -o assets\water_temp.rgb565
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
-Rebuild and flash after replacing either source asset. The little-endian
+The voltage and water-temperature faces are not yet selectable gauge types.
+Rebuild and flash after replacing an embedded source asset. The little-endian
 RGB565 face is read directly from flash by LVGL, which redraws only invalidated
 regions. At the default 0-degree rotation, the display controller's two
 PSRAM-backed RGB888 framebuffers are used directly by LVGL in tear-avoiding
@@ -649,7 +674,7 @@ LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
 ## Gauge animation
 
 The application starts with a synthetic sweep from zero to the selected
-face's maximum (150 PSI or 6000 RPM) over approximately 1.5 seconds and
+face's maximum (120 PSI or 6000 RPM) over approximately 1.5 seconds and
 returns to zero over the next 1.5 seconds.
 The selected CAN value takes control only after the full sweep and a 750 ms
 hold at zero complete, using
@@ -679,11 +704,11 @@ not call LVGL. The LVGL task owns image, label, and warning objects. Public
 text and warning APIs update small fixed-size models that the LVGL timer
 applies, so routine updates do not allocate memory.
 
-The oil-pressure readout and warning indicator are enabled for the oil gauge;
-their values and state are evaluated in the application task and sent through
-the thread-safe model APIs. LVGL objects are created/updated only by the LVGL
-task. The optional demo widgets remain behind `GAUGE_DEMO_WIDGETS_ENABLED`,
-default `0`.
+The oil-pressure readout is enabled for the oil gauge, and both gauges have a
+warning indicator. Their values and state are evaluated in the application task
+and sent through the thread-safe model APIs. LVGL objects are created/updated
+only by the LVGL task. The optional demo widgets remain behind
+`GAUGE_DEMO_WIDGETS_ENABLED`, default `0`.
 The oil-pressure number and `PSI` are separate Montserrat 16 labels: the number
 is left aligned in a field measured once from the font's rendered width for
 `150` (or `--` if wider), and the fixed unit label follows with a 4 px gap.
