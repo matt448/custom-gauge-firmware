@@ -23,10 +23,12 @@ static const char *TAG = "main";
 extern const uint8_t gauge_face_start[] asm("_binary_engine_rpm_rgb565_start");
 extern const uint8_t gauge_face_end[] asm("_binary_engine_rpm_rgb565_end");
 #define GAUGE_SIGNAL_NAME "engine RPM"
+#define GAUGE_WARNING_COLOR 0xFFFF00
 #else
 extern const uint8_t gauge_face_start[] asm("_binary_oil_pressure_rgb565_start");
 extern const uint8_t gauge_face_end[] asm("_binary_oil_pressure_rgb565_end");
 #define GAUGE_SIGNAL_NAME "oil pressure"
+#define GAUGE_WARNING_COLOR 0xFFC107
 #endif
 extern const uint8_t needle_rgba8888_start[] asm("_binary_needle_rgba8888_start");
 extern const uint8_t needle_rgba8888_end[] asm("_binary_needle_rgba8888_end");
@@ -39,18 +41,18 @@ extern const uint8_t needle_rgba8888_end[] asm("_binary_needle_rgba8888_end");
 #define GAUGE_DEMO_WIDGETS_ENABLED 0
 #define GAUGE_OIL_PRESSURE_LOW_PSI 10.0f
 #define GAUGE_OIL_PRESSURE_CRITICAL_PSI 5.0f
-#define GAUGE_OIL_PRESSURE_WARNING_BLINK_MS 500
+#define GAUGE_RPM_WARNING 5000.0f
+#define GAUGE_RPM_CRITICAL 5500.0f
+#define GAUGE_WARNING_BLINK_MS 500
 #define GAUGE_OIL_PRESSURE_READOUT_LEFT_X 400
 #define GAUGE_OIL_PRESSURE_READOUT_GAP 4
 
-#if !defined(GAUGE_TYPE_RPM)
 typedef enum {
-    OIL_PRESSURE_WARNING_CLEAR,
-    OIL_PRESSURE_WARNING_STALE,
-    OIL_PRESSURE_WARNING_LOW,
-    OIL_PRESSURE_WARNING_CRITICAL,
-} oil_pressure_warning_state_t;
-#endif
+    WARNING_CLEAR,
+    WARNING_STALE,
+    WARNING_ACTIVE,
+    WARNING_CRITICAL,
+} warning_state_t;
 
 typedef struct {
     float value;
@@ -60,10 +62,10 @@ typedef struct {
 
 static portMUX_TYPE gauge_sample_lock = portMUX_INITIALIZER_UNLOCKED;
 static gauge_sample_t gauge_sample;
+static gauge_warning_indicator_t *gauge_warning;
 #if !defined(GAUGE_TYPE_RPM)
 static gauge_text_t *oil_pressure_readout;
 static gauge_text_t *oil_pressure_units;
-static gauge_warning_indicator_t *oil_pressure_warning;
 
 static void init_oil_pressure_widgets(void)
 {
@@ -103,20 +105,6 @@ static void init_oil_pressure_widgets(void)
     };
     ESP_ERROR_CHECK(gauge_text_create(&units_config, &oil_pressure_units));
     ESP_ERROR_CHECK(gauge_text_set_text(oil_pressure_units, "PSI"));
-
-    const gauge_warning_config_t warning_config = {
-        .x = 24,
-        .y = 24,
-        .align = LV_ALIGN_TOP_LEFT,
-        .size = 30,
-        .blink_interval_ms = GAUGE_OIL_PRESSURE_WARNING_BLINK_MS,
-        .warning_color = lv_color_hex(0xFFC107),
-        .critical_color = lv_color_hex(0xF44336),
-        .visible = false,
-        .blink = false,
-    };
-    ESP_ERROR_CHECK(gauge_warning_indicator_create(&warning_config,
-                                                   &oil_pressure_warning));
 }
 
 static void update_oil_pressure_widgets(const gauge_sample_t *sample, bool fresh,
@@ -124,8 +112,6 @@ static void update_oil_pressure_widgets(const gauge_sample_t *sample, bool fresh
 {
     static int64_t last_readout_sample_us;
     static bool readout_is_stale = true;
-    static oil_pressure_warning_state_t previous_warning;
-    static bool warning_initialized;
 
     if (show_readout && fresh && sample->updated_us != last_readout_sample_us) {
         ESP_ERROR_CHECK(gauge_text_set_integer(oil_pressure_readout,
@@ -136,59 +122,89 @@ static void update_oil_pressure_widgets(const gauge_sample_t *sample, bool fresh
         ESP_ERROR_CHECK(gauge_text_set_text(oil_pressure_readout, "--"));
         readout_is_stale = true;
     }
+}
+#endif
 
-    oil_pressure_warning_state_t warning;
+static void init_gauge_warning(void)
+{
+    const gauge_warning_config_t warning_config = {
+        .x = 0,
+        .y = -90,
+        .align = LV_ALIGN_CENTER,
+        .size = 30,
+        .blink_interval_ms = GAUGE_WARNING_BLINK_MS,
+        .warning_color = lv_color_hex(GAUGE_WARNING_COLOR),
+        .critical_color = lv_color_hex(0xF44336),
+        .visible = false,
+        .blink = false,
+    };
+    ESP_ERROR_CHECK(gauge_warning_indicator_create(&warning_config,
+                                                   &gauge_warning));
+}
+
+static void update_gauge_warning(const gauge_sample_t *sample, bool fresh)
+{
+    static warning_state_t previous_warning;
+    static bool warning_initialized;
+
+    warning_state_t warning;
     if (!fresh) {
-        warning = OIL_PRESSURE_WARNING_STALE;
+        warning = WARNING_STALE;
+#if defined(GAUGE_TYPE_RPM)
+    } else if (sample->value >= GAUGE_RPM_CRITICAL) {
+        warning = WARNING_CRITICAL;
+    } else if (sample->value >= GAUGE_RPM_WARNING) {
+        warning = WARNING_ACTIVE;
+#else
     } else if (sample->value < GAUGE_OIL_PRESSURE_CRITICAL_PSI) {
-        warning = OIL_PRESSURE_WARNING_CRITICAL;
+        warning = WARNING_CRITICAL;
     } else if (sample->value < GAUGE_OIL_PRESSURE_LOW_PSI) {
-        warning = OIL_PRESSURE_WARNING_LOW;
+        warning = WARNING_ACTIVE;
+#endif
     } else {
-        warning = OIL_PRESSURE_WARNING_CLEAR;
+        warning = WARNING_CLEAR;
     }
     if (warning_initialized && warning == previous_warning) {
         return;
     }
 
     switch (warning) {
-    case OIL_PRESSURE_WARNING_STALE:
+    case WARNING_STALE:
         ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
-            oil_pressure_warning, lv_color_hex(0xF44336), lv_color_hex(0xF44336)));
+            gauge_warning, lv_color_hex(0xF44336), lv_color_hex(0xF44336)));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(
-            oil_pressure_warning, true, GAUGE_OIL_PRESSURE_WARNING_BLINK_MS));
+            gauge_warning, true, GAUGE_WARNING_BLINK_MS));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
-            oil_pressure_warning, GAUGE_WARNING_ACTIVE));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(oil_pressure_warning, true));
+            gauge_warning, GAUGE_WARNING_ACTIVE));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
         break;
-    case OIL_PRESSURE_WARNING_LOW:
+    case WARNING_ACTIVE:
         ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
-            oil_pressure_warning, lv_color_hex(0xFFC107), lv_color_hex(0xF44336)));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(oil_pressure_warning, false, 0));
+            gauge_warning, lv_color_hex(GAUGE_WARNING_COLOR), lv_color_hex(0xF44336)));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
-            oil_pressure_warning, GAUGE_WARNING_ACTIVE));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(oil_pressure_warning, true));
+            gauge_warning, GAUGE_WARNING_ACTIVE));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
         break;
-    case OIL_PRESSURE_WARNING_CRITICAL:
+    case WARNING_CRITICAL:
         ESP_ERROR_CHECK(gauge_warning_indicator_set_colors(
-            oil_pressure_warning, lv_color_hex(0xFFC107), lv_color_hex(0xF44336)));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(oil_pressure_warning, false, 0));
+            gauge_warning, lv_color_hex(GAUGE_WARNING_COLOR), lv_color_hex(0xF44336)));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
-            oil_pressure_warning, GAUGE_WARNING_CRITICAL));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(oil_pressure_warning, true));
+            gauge_warning, GAUGE_WARNING_CRITICAL));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, true));
         break;
-    case OIL_PRESSURE_WARNING_CLEAR:
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(oil_pressure_warning, false, 0));
+    case WARNING_CLEAR:
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_blink(gauge_warning, false, 0));
         ESP_ERROR_CHECK(gauge_warning_indicator_set_state(
-            oil_pressure_warning, GAUGE_WARNING_CLEAR));
-        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(oil_pressure_warning, false));
+            gauge_warning, GAUGE_WARNING_CLEAR));
+        ESP_ERROR_CHECK(gauge_warning_indicator_set_visible(gauge_warning, false));
         break;
     }
 
     previous_warning = warning;
     warning_initialized = true;
 }
-#endif
 
 #if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM)
 static gauge_text_t *demo_pressure_readout;
@@ -372,6 +388,7 @@ void app_main(void)
                                         gauge_face_size,
                                         needle_rgba8888_start,
                                         needle_size));
+    init_gauge_warning();
 #if !defined(GAUGE_TYPE_RPM)
     init_oil_pressure_widgets();
 #endif
@@ -386,6 +403,11 @@ void app_main(void)
 #if defined(GAUGE_TYPE_RPM)
     ESP_LOGI(TAG, "Engine RPM: STD ID=0x%03X bytes 2-3, unsigned big-endian; timeout=%u ms",
              CAN_MS_DASH_ENGINE_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
+    ESP_LOGI(TAG, "RPM warnings: blink while awaiting first sample or after %u ms stale; "
+             "yellow at %.0f RPM, red at %.0f RPM",
+             CAN_OIL_PRESSURE_TIMEOUT_MS,
+             (double)GAUGE_RPM_WARNING,
+             (double)GAUGE_RPM_CRITICAL);
 #else
     ESP_LOGI(TAG, "Oil pressure: STD ID=0x%03X generic sensor 1, signed big-endian PSI x10; timeout=%u ms",
              CAN_MS_DASH_SENSOR_ID, CAN_OIL_PRESSURE_TIMEOUT_MS);
@@ -463,6 +485,7 @@ void app_main(void)
 #if !defined(GAUGE_TYPE_RPM)
         update_oil_pressure_widgets(&sample, fresh, startup_hold_completed);
 #endif
+        update_gauge_warning(&sample, fresh);
         if (!sample.valid && startup_hold_completed && !waiting_logged) {
             ESP_LOGW(TAG, "Waiting for CAN %s; needle at zero", GAUGE_SIGNAL_NAME);
             waiting_logged = true;

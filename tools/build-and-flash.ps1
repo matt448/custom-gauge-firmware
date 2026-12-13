@@ -38,9 +38,32 @@ do {
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $idfArgs = @('--preset', $board, "-DGAUGE_TYPE=$gauge", '-p', $port)
+$previousIdfTarget = $env:IDF_TARGET
+$buildDir = Join-Path (Join-Path $projectRoot 'build') $board
+$sdkconfigName = if ($board -eq 'round-21') { 'sdkconfig.v3' } else { 'sdkconfig' }
+$targetFiles = @(
+    @{ Path = (Join-Path $buildDir $sdkconfigName); Pattern = '^CONFIG_IDF_TARGET="([^"]+)"$' }
+    @{ Path = (Join-Path $buildDir 'CMakeCache.txt'); Pattern = '^IDF_TARGET:[^=]+=(.+)$' }
+)
 
 Push-Location $projectRoot
 try {
+    $env:IDF_TARGET = 'esp32p4'
+    foreach ($targetFile in $targetFiles) {
+        if (Test-Path -LiteralPath $targetFile.Path -PathType Leaf) {
+            $match = Select-String -LiteralPath $targetFile.Path -Pattern $targetFile.Pattern |
+                Select-Object -First 1
+            if ($match -and $match.Matches[0].Groups[1].Value -ne 'esp32p4') {
+                do {
+                    $backupDir = "$buildDir-incompatible-$(Get-Date -Format 'yyyyMMdd-HHmmss-fffffff')"
+                } while (Test-Path -LiteralPath $backupDir)
+                Move-Item -LiteralPath $buildDir -Destination $backupDir
+                Write-Host "Previous build targets a different chip; preserved it at $backupDir"
+                break
+            }
+        }
+    }
+
     Write-Host "Building $board / $gauge..."
     & idf.py @idfArgs build
     if ($LASTEXITCODE -ne 0) {
@@ -54,5 +77,6 @@ try {
     }
 }
 finally {
+    $env:IDF_TARGET = $previousIdfTarget
     Pop-Location
 }
