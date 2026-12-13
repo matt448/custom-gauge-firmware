@@ -4,6 +4,20 @@
 
 #define NEWHAVEN_DISPLAY_H_RES                 480
 #define NEWHAVEN_DISPLAY_V_RES                 480
+
+#if defined(GAUGE_BOARD_ROUND_21)
+#define NEWHAVEN_DISPLAY_MODEL                 "NHD-2.1-480480AF-ASXP"
+#define NEWHAVEN_DISPLAY_PIXEL_CLOCK_MHZ       18
+#define NEWHAVEN_DISPLAY_H_FRONT_PORCH         40
+#define NEWHAVEN_DISPLAY_H_BACK_PORCH          60
+#define NEWHAVEN_DISPLAY_H_SYNC_PULSE          20
+#define NEWHAVEN_DISPLAY_V_FRONT_PORCH         10
+#define NEWHAVEN_DISPLAY_V_BACK_PORCH          10
+#define NEWHAVEN_DISPLAY_V_SYNC_PULSE          6
+#define NEWHAVEN_DISPLAY_DSI_DATA_LANES        1
+#define NEWHAVEN_DISPLAY_DSI_CLOCK_FORCE_HS     0
+#else
+#define NEWHAVEN_DISPLAY_MODEL                 "NHD-4.0-480480AF-MSXP"
 #define NEWHAVEN_DISPLAY_PIXEL_CLOCK_MHZ       25
 
 #define NEWHAVEN_DISPLAY_H_FRONT_PORCH         150
@@ -13,19 +27,15 @@
 #define NEWHAVEN_DISPLAY_V_BACK_PORCH          20
 #define NEWHAVEN_DISPLAY_V_SYNC_PULSE          10
 
-#define NEWHAVEN_DISPLAY_DSI_BUS_ID            0
 #define NEWHAVEN_DISPLAY_DSI_DATA_LANES        2
-/*
- * Newhaven specifies a 25 MHz RGB888 pixel clock, equivalent to 300 Mbps
- * per lane across two DSI lanes. ESP-IDF uses burst video with sync pulses;
- * 500 Mbps per lane provides additional bandwidth for packet overhead.
- */
-#define NEWHAVEN_DISPLAY_DSI_LANE_BIT_RATE_MBPS 500
 #define NEWHAVEN_DISPLAY_DSI_CLOCK_FORCE_HS     1
+#endif
+
+#define NEWHAVEN_DISPLAY_DSI_BUS_ID            0
+#define NEWHAVEN_DISPLAY_DSI_LANE_BIT_RATE_MBPS 500
 
 /*
- * GPIO9 is wired to FFC pin 15 (RESETX). The display has an external
- * 10 kOhm pull-up.
+ * Both current boards wire GPIO9 to the panel's active-low RESETX.
  */
 #define NEWHAVEN_DISPLAY_RESET_GPIO            GPIO_NUM_9
 #define NEWHAVEN_DISPLAY_RESET_GPIO_CONFIGURED 1
