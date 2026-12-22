@@ -13,6 +13,7 @@
 #include "backlight.h"
 #include "can_receiver.h"
 #include "can_config.h"
+#include "dip_switches.h"
 #include "display_config.h"
 #include "gauge_renderer.h"
 #include "gauge_warning.h"
@@ -434,6 +435,17 @@ void app_main(void)
 {
     ESP_ERROR_CHECK(backlight_init());
     ESP_LOGI(TAG, "Starting Newhaven %s bring-up", NEWHAVEN_DISPLAY_MODEL);
+
+    bool switches[DIP_SWITCH_COUNT];
+    const esp_err_t switches_err = dip_switches_read_startup(switches);
+    if (switches_err == ESP_OK) {
+        ESP_LOGI(TAG, "SW1 at startup: 1=%s 2=%s 3=%s 4=%s 5=%s 6=%s",
+                 switches[0] ? "ON" : "OFF", switches[1] ? "ON" : "OFF",
+                 switches[2] ? "ON" : "OFF", switches[3] ? "ON" : "OFF",
+                 switches[4] ? "ON" : "OFF", switches[5] ? "ON" : "OFF");
+    } else {
+        ESP_LOGW(TAG, "Unable to configure SW1 inputs: %s", esp_err_to_name(switches_err));
+    }
 
     newhaven_display_t display;
     ESP_ERROR_CHECK(newhaven_display_init(&display));

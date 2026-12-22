@@ -99,6 +99,8 @@ New-Item -ItemType Directory -Force build\host-tests | Out-Null
 Push-Location build\host-tests
 cl /nologo /I..\..\tests\stubs /I..\..\main /DGAUGE_TYPE_VOLTAGE=1 ..\..\tests\test_gauge_signals.c ..\..\main\ms3_decoder.c ..\..\main\gauge_warning.c /Fe:test-voltage.exe
 .\test-voltage.exe
+cl /nologo /I..\..\tests\dip_switch_stubs /I..\..\main ..\..\tests\test_dip_switches.c ..\..\main\dip_switches.c /Fe:test-dip-switches.exe
+.\test-dip-switches.exe
 Pop-Location
 ```
 
@@ -118,8 +120,15 @@ Check these on hardware before relying on them.
 Round-board bench tests remain necessary: panel initialization, color and
 orientation; LVGL refresh and tearing; readout and warning visibility;
 backlight startup fade; and CAN-driven needle movement and timeout behavior.
-SW1 positions 1-6 are active-low GPIO31, GPIO30, GPIO29, GPIO28, GPIO27,
-and GPIO26; gauge selection is not implemented.
+On both boards, SW1 positions 1-6 connect to active-low GPIO31, GPIO30,
+GPIO29, GPIO28, GPIO27, and GPIO26. At startup the firmware enables internal
+pull-ups and logs each switch as `ON` (low) or `OFF` (high). It reads the
+switches once; changing them later does not affect the firmware, and gauge
+selection remains a build-time setting. If input configuration fails, a
+warning is logged and startup continues. The separate CAN termination switch
+is not read. To check the mapping on hardware, boot with all six switches
+OFF, then turn one switch ON at a time and reboot; verify the corresponding
+label in the startup log.
 
 ## Flash storage and partitions
 

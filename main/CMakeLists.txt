@@ -13,6 +13,7 @@ idf_component_register(
         "main.c"
         "backlight.c"
         "can_receiver.c"
+        "dip_switches.c"
         "gauge_renderer.c"
         "gauge_warning.c"
         "ms3_decoder.c"
