@@ -465,19 +465,16 @@ DMA-capable PSRAM; `sdkconfig.defaults` enables the board's PSRAM support.
 
 Rotation is selected once at startup by SW1-5 and SW1-6. At 0 degrees the
 existing LVGL port direct-mode, double-buffered DSI path is unchanged.
-For nonzero angles, LVGL also uses direct mode, updating only invalidated
-regions in a separate, persistent PSRAM render buffer. On the last flush of
-each frame, the ESP32-P4 PPA rotates the complete scene directly into the
-inactive DSI framebuffer. PPA completion is awaited before presentation and
-before LVGL can modify the render buffer again. Two refresh boundaries must
-pass after presentation before the old framebuffer can be reused; LVGL can
-render the next frame during that interval. This avoids copying
-rotated pixels into the active scanout buffer, which the installed port's
-software-rotation flush path would otherwise do. Hardware rotation removes the
-CPU pixel-rotation loop, and direct mode avoids redrawing unchanged artwork.
-The conservative two-refresh reuse interval still limits presentation to at
-most half the panel refresh rate; hardware smoothness and tearing checks remain
-required.
+All four orientations use that same direct-mode, double-buffered DSI path,
+with LVGL display rotation kept at zero. At nonzero angles the RGB565 face is
+rotated once at startup into a 460,800-byte PSRAM image; at zero the embedded
+image is used directly. The needle's start and end angles receive the startup
+orientation offset. Each text cell, unit label, and warning widget is drawn
+with its own counterclockwise transform about the `(240, 240)` canvas center,
+so position and text/artwork orientation move together. Text pivots are
+updated after layout changes to preserve centering as values change.
+There is no separate full-screen render buffer, per-frame PPA rotation,
+or custom flush callback. Hardware smoothness and tearing checks remain required.
 The LVGL task and timer still run through `esp_lvgl_port`.
 Diagnostic framebuffer helpers use the same startup angle; LVGL output
 bypasses those helpers, so it is rotated only once. No panel MADCTL rotation
@@ -737,12 +734,13 @@ python tools\png_to_rgb565.py assets\water_temp.png --canvas-size 480 -o assets\
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
-Rebuild and flash after replacing an embedded source asset. The little-endian
-RGB565 face is read directly from flash by LVGL, which redraws only invalidated
-regions. At the default 0-degree rotation, the display controller's two
+Rebuild and flash after replacing an embedded source asset. LVGL redraws only
+invalidated regions, using the little-endian RGB565 face directly from flash
+at zero degrees and the startup-rotated PSRAM image otherwise. At every
+rotation, the display controller's two
 PSRAM-backed RGB888 framebuffers are used directly by LVGL in tear-avoiding
-direct mode; no full-screen image copy is allocated. Nonzero rotation uses
-a separate PSRAM direct-mode render buffer and a hardware PPA rotation flush.
+direct mode; no full-screen render copy is allocated. Nonzero rotation allocates
+only a startup-rotated RGB565 face, not another RGB888 framebuffer.
 
 ## Gauge animation
 
@@ -757,15 +755,25 @@ time-adjusted for LVGL's 60-FPS update timer. Missing/stale data behavior
 is described in the CAN section above. Only the startup sweep sets the
 displayed value directly to reach both endpoints exactly.
 
-The needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
+The embedded needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
 from its top edge. It therefore has a 200-pixel forward length and a 49-pixel
 counterweight. Values map linearly from the scale minimum at 225 degrees (lower-left) to
 the face maximum at -45 degrees (lower-right), following the face's counterclockwise
 scale. LVGL's clockwise image rotation is mapped from the existing Cartesian
-gauge angles, retaining the same sweep direction and pivot. The image
-transformation anti-aliasing flag is enabled; the needle is converted once at
+gauge angles, retaining the same sweep direction and pivot. Both endpoints
+are offset by the selected DIP angle before interpolation. Consequently
+`90 - (base_angle + orientation)` subtracts the orientation from LVGL's
+clockwise sprite rotation: the 90-degree setting rotates the needle
+counterclockwise, matching the face. Startup and CAN updates share this
+calculation. Verify minimum, midpoint, and maximum against the rotated marks
+on both boards, and check readout centering while changing digit counts.
+The image transformation anti-aliasing flag is enabled; the needle is converted once at
 startup to premultiplied ARGB8888 in PSRAM to keep filtered transparent edges
-free of dark halos.
+free of dark halos. A two-pixel transparent border is added on all sides of
+the render image, making it 15 x 254 with a sprite-local pivot of `(7, 202)`.
+Its position is derived from that pivot, preserving the canvas pivot, visible
+tip position, and radial length. The border gives transformed draw bounds and
+edge filtering room beyond the visible pixels; no full-sweep redraw is needed.
 
 ## LVGL graphics API
 
@@ -786,11 +794,11 @@ Readouts use Montserrat 16, with digits and dashes centered in equal-width
 cells and a separate, fixed unit label after a 4 px gap. The readouts share
 the same vertical position.
 
-The little-endian RGB565 gauge image is rendered directly from flash by LVGL's
-RGB888 software renderer. The needle uses its existing 11 x 250 RGBA8888
-artwork and `(5, 200)` pivot. Its transparency is premultiplied once during
-renderer initialization; `lv_image_set_antialias()` enables filtered LVGL
-rotation.
+The little-endian RGB565 gauge image is rendered directly from flash at zero
+degrees by LVGL's RGB888 software renderer. The needle uses its existing
+11 x 250 RGBA8888 artwork with the padded render image and adjusted pivot
+described above. Its transparency is premultiplied once during renderer
+initialization; `lv_image_set_antialias()` enables filtered LVGL rotation.
 
 Numeric readouts use persistent labels and fixed text buffers. The selected
 LVGL font determines the text size; pass a custom `lv_font_t` to select

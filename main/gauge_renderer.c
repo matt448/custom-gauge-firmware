@@ -15,12 +15,17 @@
 #include "display_config.h"
 #include "esp_lvgl_port.h"
 #include "gauge_renderer.h"
-#include "gauge_rotated_display.h"
 
 #define GAUGE_RENDERER_BACKGROUND_SIZE \
     (NEWHAVEN_DISPLAY_H_RES * NEWHAVEN_DISPLAY_V_RES * 2U)
 #define GAUGE_RENDERER_NEEDLE_SIZE \
     (GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH * GAUGE_RENDERER_NEEDLE_SPRITE_HEIGHT * 4U)
+#define GAUGE_RENDERER_NEEDLE_IMAGE_WIDTH \
+    (GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH + 2 * GAUGE_RENDERER_NEEDLE_PADDING)
+#define GAUGE_RENDERER_NEEDLE_IMAGE_HEIGHT \
+    (GAUGE_RENDERER_NEEDLE_SPRITE_HEIGHT + 2 * GAUGE_RENDERER_NEEDLE_PADDING)
+#define GAUGE_RENDERER_NEEDLE_IMAGE_SIZE \
+    (GAUGE_RENDERER_NEEDLE_IMAGE_WIDTH * GAUGE_RENDERER_NEEDLE_IMAGE_HEIGHT * 4U)
 #define GAUGE_TEXT_CAPACITY 64
 #define GAUGE_TEXT_UNITS_CAPACITY 12
 #define GAUGE_WARNING_DEFAULT_BLINK_INTERVAL_MS 500
@@ -76,11 +81,16 @@ struct gauge_warning_indicator {
     bool hidden;
 };
 
-static gauge_state_t s_gauge_state;
+static gauge_state_t s_gauge_state = {
+    .start_angle_deg = GAUGE_RENDERER_START_ANGLE_DEG,
+    .end_angle_deg = GAUGE_RENDERER_END_ANGLE_DEG,
+};
 static portMUX_TYPE s_state_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_state_generation;
 static float s_smoothing_coefficient = GAUGE_RENDERER_SMOOTHING_COEFFICIENT;
 static uint8_t *s_needle_pixels;
+static uint8_t *s_background_pixels;
+static display_rotation_t s_orientation;
 static lv_image_dsc_t s_background_image;
 static lv_image_dsc_t s_needle_image;
 static lv_display_t *s_lvgl_display;
@@ -104,10 +114,12 @@ static uint32_t s_refresh_count;
 static size_t s_framebuffer_allocated_bytes;
 #endif
 
-static void free_needle_pixels(void)
+static void free_image_pixels(void)
 {
     heap_caps_free(s_needle_pixels);
     s_needle_pixels = NULL;
+    heap_caps_free(s_background_pixels);
+    s_background_pixels = NULL;
 }
 
 static float clamp_value(float value)
@@ -134,6 +146,23 @@ static lv_display_rotation_t configured_display_rotation(display_rotation_t rota
     default:
         return LV_DISPLAY_ROTATION_0;
     }
+}
+
+static void orient_widget(lv_obj_t *object)
+{
+    if (s_orientation == DISPLAY_ROTATION_0) {
+        return;
+    }
+    lv_obj_update_layout(object);
+    /* Rotate each widget about the canvas center, not its own changing size. */
+    lv_obj_set_style_transform_pivot_x(object,
+                                       GAUGE_RENDERER_CENTER_X - lv_obj_get_x(object),
+                                       LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(object,
+                                       GAUGE_RENDERER_CENTER_Y - lv_obj_get_y(object),
+                                       LV_PART_MAIN);
+    lv_obj_set_style_transform_rotation(object, 3600 - (int32_t)s_orientation * 10,
+                                        LV_PART_MAIN);
 }
 
 #if GAUGE_PERFORMANCE_DIAGNOSTICS
@@ -177,14 +206,17 @@ static void create_scene(void)
 
     s_needle_object = lv_image_create(screen);
     lv_image_set_src(s_needle_object, &s_needle_image);
-    lv_image_set_pivot(s_needle_object,
-                       GAUGE_RENDERER_NEEDLE_PIVOT_X,
-                       GAUGE_RENDERER_NEEDLE_PIVOT_Y);
+    const int32_t pivot_x = GAUGE_RENDERER_NEEDLE_PIVOT_X + GAUGE_RENDERER_NEEDLE_PADDING;
+    const int32_t pivot_y = GAUGE_RENDERER_NEEDLE_PIVOT_Y + GAUGE_RENDERER_NEEDLE_PADDING;
+    lv_image_set_pivot(s_needle_object, pivot_x, pivot_y);
     lv_image_set_antialias(s_needle_object, true);
     lv_obj_set_style_bg_opa(s_needle_object, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_pos(s_needle_object,
-                   GAUGE_RENDERER_CENTER_X - GAUGE_RENDERER_NEEDLE_PIVOT_X,
-                   GAUGE_RENDERER_CENTER_Y - GAUGE_RENDERER_NEEDLE_PIVOT_Y);
+                   GAUGE_RENDERER_CENTER_X - pivot_x,
+                   GAUGE_RENDERER_CENTER_Y - pivot_y);
+    s_last_needle_rotation =
+        (int32_t)lroundf((90.0f - gauge_value_to_angle(GAUGE_RENDERER_MIN_VALUE)) * 10.0f);
+    lv_image_set_rotation(s_needle_object, s_last_needle_rotation);
     s_scene_created = true;
 }
 
@@ -200,9 +232,10 @@ static void create_text_object(gauge_text_t *text)
         lv_obj_set_width(text->label, text->width);
     }
     lv_label_set_long_mode(text->label, LV_LABEL_LONG_CLIP);
-    lv_obj_align(text->label, text->align, text->x, text->y);
     memcpy(text->rendered_value, text->pending_value, sizeof(text->rendered_value));
     lv_label_set_text_static(text->label, text->rendered_value);
+    lv_obj_align(text->label, text->align, text->x, text->y);
+    orient_widget(text->label);
     if (!text->visible) {
         lv_obj_add_flag(text->label, LV_OBJ_FLAG_HIDDEN);
     }
@@ -230,6 +263,7 @@ static void create_warning_object(gauge_warning_indicator_t *indicator)
     }
     lv_obj_set_style_pad_all(indicator->object, 0, LV_PART_MAIN);
     lv_obj_align(indicator->object, indicator->align, indicator->x, indicator->y);
+    orient_widget(indicator->object);
     lv_obj_add_flag(indicator->object, LV_OBJ_FLAG_HIDDEN);
     indicator->hidden = true;
     indicator->dirty = true;
@@ -293,6 +327,7 @@ static void update_text_widgets(void)
         } else if (text->dirty) {
             memcpy(text->rendered_value, text->pending_value, sizeof(text->rendered_value));
             lv_label_set_text_static(text->label, text->rendered_value);
+            orient_widget(text->label);
             text->dirty = false;
         }
 
@@ -364,7 +399,6 @@ static void renderer_timer_callback(lv_timer_t *timer)
     (void)timer;
     if (!s_scene_created) {
         create_scene();
-        s_last_needle_rotation = -1;
     }
 
     update_needle();
@@ -378,7 +412,7 @@ static void renderer_timer_callback(lv_timer_t *timer)
 static void frame_submitted_callback(lv_event_t *event)
 {
     (void)event;
-    /* Both display paths submit only the last area of each frame. */
+    /* The direct-mode port submits only the last area and waits for DSI refresh. */
     if (s_scene_created && lv_display_flush_is_last(s_lvgl_display)) {
         portENTER_CRITICAL(&s_state_lock);
         s_first_frame_submitted = true;
@@ -451,6 +485,7 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         ESP_LOGE(TAG, "Renderer is already initialized");
         return ESP_ERR_INVALID_STATE;
     }
+    s_orientation = rotation;
 #if GAUGE_PERFORMANCE_DIAGNOSTICS
     const esp_err_t framebuffer_log_err = log_framebuffer_allocation(dpi_panel);
     if (framebuffer_log_err != ESP_OK) {
@@ -458,8 +493,9 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     }
 #endif
 
-    s_needle_pixels = heap_caps_malloc(GAUGE_RENDERER_NEEDLE_SIZE,
-                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Keep filtered edge samples inside the transformed image's draw bounds. */
+    s_needle_pixels = heap_caps_calloc(1, GAUGE_RENDERER_NEEDLE_IMAGE_SIZE,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_needle_pixels == NULL) {
         ESP_LOGE(TAG, "Unable to allocate the transformed needle image in PSRAM");
         return ESP_ERR_NO_MEM;
@@ -468,7 +504,12 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
                                      GAUGE_RENDERER_NEEDLE_SPRITE_HEIGHT;
          pixel++) {
         const uint8_t *source = needle_rgba8888 + pixel * 4;
-        uint8_t *destination = s_needle_pixels + pixel * 4;
+        const size_t x = pixel % GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH +
+                         GAUGE_RENDERER_NEEDLE_PADDING;
+        const size_t y = pixel / GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH +
+                         GAUGE_RENDERER_NEEDLE_PADDING;
+        uint8_t *destination = s_needle_pixels +
+                               (y * GAUGE_RENDERER_NEEDLE_IMAGE_WIDTH + x) * 4;
         const uint16_t alpha = source[3];
         destination[0] = (uint8_t)((source[2] * alpha + 127U) / 255U);
         destination[1] = (uint8_t)((source[1] * alpha + 127U) / 255U);
@@ -476,6 +517,19 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         destination[3] = source[3];
     }
 
+    if (rotation != DISPLAY_ROTATION_0) {
+        s_background_pixels = heap_caps_malloc(GAUGE_RENDERER_BACKGROUND_SIZE,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_background_pixels == NULL) {
+            ESP_LOGE(TAG, "Unable to allocate the oriented gauge face in PSRAM");
+            free_image_pixels();
+            return ESP_ERR_NO_MEM;
+        }
+        lv_draw_sw_rotate(background_rgb565, s_background_pixels,
+                           NEWHAVEN_DISPLAY_H_RES, NEWHAVEN_DISPLAY_V_RES,
+                           NEWHAVEN_DISPLAY_H_RES * 2, NEWHAVEN_DISPLAY_H_RES * 2,
+                           configured_display_rotation(rotation), LV_COLOR_FORMAT_RGB565);
+    }
     s_background_image = (lv_image_dsc_t) {
         .header = {
             .magic = LV_IMAGE_HEADER_MAGIC,
@@ -485,25 +539,25 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
             .stride = NEWHAVEN_DISPLAY_H_RES * 2,
         },
         .data_size = background_size,
-        .data = background_rgb565,
+        .data = rotation == DISPLAY_ROTATION_0 ? background_rgb565 : s_background_pixels,
     };
     s_needle_image = (lv_image_dsc_t) {
         .header = {
             .magic = LV_IMAGE_HEADER_MAGIC,
             .cf = LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED,
             .flags = LV_IMAGE_FLAGS_PREMULTIPLIED,
-            .w = GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH,
-            .h = GAUGE_RENDERER_NEEDLE_SPRITE_HEIGHT,
-            .stride = GAUGE_RENDERER_NEEDLE_SPRITE_WIDTH * 4,
+            .w = GAUGE_RENDERER_NEEDLE_IMAGE_WIDTH,
+            .h = GAUGE_RENDERER_NEEDLE_IMAGE_HEIGHT,
+            .stride = GAUGE_RENDERER_NEEDLE_IMAGE_WIDTH * 4,
         },
-        .data_size = GAUGE_RENDERER_NEEDLE_SIZE,
+        .data_size = GAUGE_RENDERER_NEEDLE_IMAGE_SIZE,
         .data = s_needle_pixels,
     };
 
     s_widget_lock = xSemaphoreCreateMutex();
     if (s_widget_lock == NULL) {
         ESP_LOGE(TAG, "Unable to create the graphics model mutex");
-        free_needle_pixels();
+        free_image_pixels();
         return ESP_ERR_NO_MEM;
     }
 
@@ -513,13 +567,12 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     const esp_err_t init_err = lvgl_port_init(&lvgl_config);
     if (init_err != ESP_OK) {
         ESP_LOGE(TAG, "LVGL port initialization failed: %s", esp_err_to_name(init_err));
-        free_needle_pixels();
+        free_image_pixels();
         vSemaphoreDelete(s_widget_lock);
         s_widget_lock = NULL;
         return init_err;
     }
 
-    const bool rotated = rotation != DISPLAY_ROTATION_0;
     const lvgl_port_display_cfg_t display_config = {
         .panel_handle = dpi_panel,
         .buffer_size = NEWHAVEN_DISPLAY_H_RES * NEWHAVEN_DISPLAY_V_RES,
@@ -541,21 +594,17 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     if (!lvgl_port_lock(portMAX_DELAY)) {
         ESP_LOGE(TAG, "Unable to acquire the LVGL lock to initialize the display");
         (void)lvgl_port_deinit();
-        free_needle_pixels();
+        free_image_pixels();
         vSemaphoreDelete(s_widget_lock);
         s_widget_lock = NULL;
         return ESP_ERR_TIMEOUT;
     }
-    /* Rotated frames must not be copied into the active DSI scanout buffer. */
-    s_lvgl_display = rotated ?
-        gauge_rotated_display_add(dpi_panel, configured_display_rotation(rotation),
-                                   GAUGE_RENDERER_DISPLAY_COLOR_FORMAT) :
-        lvgl_port_add_disp_dsi(&display_config, &dsi_config);
+    s_lvgl_display = lvgl_port_add_disp_dsi(&display_config, &dsi_config);
     if (s_lvgl_display == NULL) {
         lvgl_port_unlock();
         ESP_LOGE(TAG, "Unable to connect LVGL to the MIPI DSI panel");
         (void)lvgl_port_deinit();
-        free_needle_pixels();
+        free_image_pixels();
         vSemaphoreDelete(s_widget_lock);
         s_widget_lock = NULL;
         return ESP_FAIL;
@@ -566,13 +615,14 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         .displayed_value = GAUGE_RENDERER_MIN_VALUE,
         .min_value = GAUGE_RENDERER_MIN_VALUE,
         .max_value = GAUGE_RENDERER_MAX_VALUE,
-        .start_angle_deg = GAUGE_RENDERER_START_ANGLE_DEG,
-        .end_angle_deg = GAUGE_RENDERER_END_ANGLE_DEG,
+        /* Subtraction in 90 - angle makes a positive offset rotate CCW. */
+        .start_angle_deg = GAUGE_RENDERER_START_ANGLE_DEG + (float)rotation,
+        .end_angle_deg = GAUGE_RENDERER_END_ANGLE_DEG + (float)rotation,
     };
     s_state_generation = 0;
     portEXIT_CRITICAL(&s_state_lock);
 
-    lv_display_set_rotation(s_lvgl_display, configured_display_rotation(rotation));
+    lv_display_set_rotation(s_lvgl_display, LV_DISPLAY_ROTATION_0);
     lv_display_add_event_cb(s_lvgl_display, frame_submitted_callback,
                             LV_EVENT_FLUSH_FINISH, NULL);
 #if GAUGE_PERFORMANCE_DIAGNOSTICS
@@ -589,25 +639,21 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     s_initialized = s_renderer_timer != NULL;
     if (s_renderer_timer == NULL) {
         ESP_LOGE(TAG, "Unable to create the LVGL gauge update timer");
-        if (rotated) {
-            gauge_rotated_display_remove(s_lvgl_display);
-        } else {
-            (void)lvgl_port_remove_disp(s_lvgl_display);
-        }
+        (void)lvgl_port_remove_disp(s_lvgl_display);
         lvgl_port_unlock();
         s_lvgl_display = NULL;
         (void)lvgl_port_deinit();
-        free_needle_pixels();
+        free_image_pixels();
         vSemaphoreDelete(s_widget_lock);
         s_widget_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
     lvgl_port_unlock();
 
-    ESP_LOGI(TAG, "LVGL display configured for %dx%d %s, %d degrees, %s",
+    ESP_LOGI(TAG, "LVGL display configured for %dx%d %s, %d-degree scene, "
+             "direct-mode DSI framebuffers",
              NEWHAVEN_DISPLAY_H_RES, NEWHAVEN_DISPLAY_V_RES,
-             GAUGE_RENDERER_DISPLAY_FORMAT_NAME, (int)rotation,
-             rotated ? "PPA-rotated DSI buffering" : "direct-mode DSI framebuffers");
+             GAUGE_RENDERER_DISPLAY_FORMAT_NAME, (int)rotation);
     return ESP_OK;
 }
 
@@ -660,8 +706,8 @@ float gauge_value_to_angle(float value)
     const float clamped = clamp_value(value);
     const float fraction = (clamped - GAUGE_RENDERER_MIN_VALUE) /
                            (GAUGE_RENDERER_MAX_VALUE - GAUGE_RENDERER_MIN_VALUE);
-    return GAUGE_RENDERER_START_ANGLE_DEG +
-           fraction * (GAUGE_RENDERER_END_ANGLE_DEG - GAUGE_RENDERER_START_ANGLE_DEG);
+    return s_gauge_state.start_angle_deg +
+           fraction * (s_gauge_state.end_angle_deg - s_gauge_state.start_angle_deg);
 }
 
 esp_err_t gauge_renderer_get_state(gauge_state_t *state)
