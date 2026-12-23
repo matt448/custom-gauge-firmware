@@ -101,6 +101,8 @@ cl /nologo /I..\..\tests\stubs /I..\..\main /DGAUGE_TYPE_VOLTAGE=1 ..\..\tests\t
 .\test-voltage.exe
 cl /nologo /I..\..\tests\dip_switch_stubs /I..\..\main ..\..\tests\test_dip_switches.c ..\..\main\dip_switches.c /Fe:test-dip-switches.exe
 .\test-dip-switches.exe
+cl /nologo /I..\..\main ..\..\tests\test_display_rotation.c /Fe:test-display-rotation.exe
+.\test-display-rotation.exe
 Pop-Location
 ```
 
@@ -123,12 +125,31 @@ backlight startup fade; and CAN-driven needle movement and timeout behavior.
 On both boards, SW1 positions 1-6 connect to active-low GPIO31, GPIO30,
 GPIO29, GPIO28, GPIO27, and GPIO26. At startup the firmware enables internal
 pull-ups and logs each switch as `ON` (low) or `OFF` (high). It reads the
-switches once; changing them later does not affect the firmware, and gauge
-selection remains a build-time setting. If input configuration fails, a
-warning is logged and startup continues. The separate CAN termination switch
+switches once; changing them later requires a reboot. SW1-5 and SW1-6 select
+display rotation; gauge selection remains a build-time setting. If input
+configuration fails, a warning is logged and startup uses 0 degrees.
+The separate CAN termination switch
 is not read. To check the mapping on hardware, boot with all six switches
 OFF, then turn one switch ON at a time and reboot; verify the corresponding
 label in the startup log.
+
+| SW1-5 | SW1-6 | Rotation |
+| --- | --- | --- |
+| OFF | OFF | 0 degrees |
+| OFF | ON | 90 degrees |
+| ON | OFF | 180 degrees |
+| ON | ON | 270 degrees |
+
+SW1-1 through SW1-4 are logged but otherwise unused. The selected angle is
+logged at startup and applies to the complete gauge scene. Angles follow
+LVGL's pixel rotation: 90 degrees rotates the image counterclockwise and
+270 degrees clockwise relative to the current upright image. A physical
+clockwise panel mounting of 90 degrees is compensated by the 90-degree
+setting. Confirm the direction on hardware before mounting.
+For each board, reboot with all four SW1-5/SW1-6 combinations and verify the
+logged angle, face, needle, readout, and warning indicator. Check upright
+appearance at each physical mounting angle and smooth live needle movement
+without visible tearing. Repeat the OFF/OFF case to check the original path.
 
 ## Flash storage and partitions
 
@@ -424,7 +445,6 @@ exceeded that minimum, so pulse width alone was not a demonstrated mismatch.
 Compile-time settings include:
 
 - `NEWHAVEN_DISPLAY_COLOR_ORDER`: RGB or BGR test-pixel byte order
-- `NEWHAVEN_DISPLAY_ROTATION`: 0, 90, 180, or 270 degrees
 - `NEWHAVEN_DISPLAY_RESET_GPIO` (GPIO9)
 - `NEWHAVEN_DISPLAY_DIAGNOSTICS`: log DCS registers before panel initialization,
   host snapshots, refresh counters, MCU RESETX input readback, and link/LDO settings
@@ -443,12 +463,25 @@ ESP-IDF v6.0.2 supports RGB888 and RGB565 for the ESP32-P4 MIPI DSI DPI
 driver. RGB888 is the default. The driver allocates display framebuffers in
 DMA-capable PSRAM; `sdkconfig.defaults` enables the board's PSRAM support.
 
-`NEWHAVEN_DISPLAY_ROTATION` applies to the live LVGL display using the port's
-software/PPA rotation path, so the background, needle, readout, and warning
-indicator share one orientation. The default remains 0 degrees; nonzero
-rotation can require an additional PSRAM scratch buffer. The legacy diagnostic
-framebuffer helpers use the same setting. Do not send an unverified ST7701SN
-orientation/MADCTL command solely to rotate the panel.
+Rotation is selected once at startup by SW1-5 and SW1-6. At 0 degrees the
+existing LVGL port direct-mode, double-buffered DSI path is unchanged.
+For nonzero angles, LVGL also uses direct mode, updating only invalidated
+regions in a separate, persistent PSRAM render buffer. On the last flush of
+each frame, the ESP32-P4 PPA rotates the complete scene directly into the
+inactive DSI framebuffer. PPA completion is awaited before presentation and
+before LVGL can modify the render buffer again. Two refresh boundaries must
+pass after presentation before the old framebuffer can be reused; LVGL can
+render the next frame during that interval. This avoids copying
+rotated pixels into the active scanout buffer, which the installed port's
+software-rotation flush path would otherwise do. Hardware rotation removes the
+CPU pixel-rotation loop, and direct mode avoids redrawing unchanged artwork.
+The conservative two-refresh reuse interval still limits presentation to at
+most half the panel refresh rate; hardware smoothness and tearing checks remain
+required.
+The LVGL task and timer still run through `esp_lvgl_port`.
+Diagnostic framebuffer helpers use the same startup angle; LVGL output
+bypasses those helpers, so it is rotated only once. No panel MADCTL rotation
+command is used for rotated modes.
 
 The pre-v3 ESP32-P4 DSI PHY build is guarded at compile time and at startup;
 the application accepts ESP32-P4 revisions v1.x and v2.x and rejects v3+.
@@ -708,8 +741,8 @@ Rebuild and flash after replacing an embedded source asset. The little-endian
 RGB565 face is read directly from flash by LVGL, which redraws only invalidated
 regions. At the default 0-degree rotation, the display controller's two
 PSRAM-backed RGB888 framebuffers are used directly by LVGL in tear-avoiding
-direct mode; no full-screen image copy is allocated. Nonzero rotation uses the
-LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
+direct mode; no full-screen image copy is allocated. Nonzero rotation uses
+a separate PSRAM direct-mode render buffer and a hardware PPA rotation flush.
 
 ## Gauge animation
 

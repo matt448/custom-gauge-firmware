@@ -15,6 +15,7 @@
 #include "display_config.h"
 #include "esp_lvgl_port.h"
 #include "gauge_renderer.h"
+#include "gauge_rotated_display.h"
 
 #define GAUGE_RENDERER_BACKGROUND_SIZE \
     (NEWHAVEN_DISPLAY_H_RES * NEWHAVEN_DISPLAY_V_RES * 2U)
@@ -120,16 +121,16 @@ static float clamp_value(float value)
     return value;
 }
 
-static lv_display_rotation_t configured_display_rotation(void)
+static lv_display_rotation_t configured_display_rotation(display_rotation_t rotation)
 {
-    switch (NEWHAVEN_DISPLAY_ROTATION) {
-    case NEWHAVEN_DISPLAY_ROTATION_90:
+    switch (rotation) {
+    case DISPLAY_ROTATION_90:
         return LV_DISPLAY_ROTATION_90;
-    case NEWHAVEN_DISPLAY_ROTATION_180:
+    case DISPLAY_ROTATION_180:
         return LV_DISPLAY_ROTATION_180;
-    case NEWHAVEN_DISPLAY_ROTATION_270:
+    case DISPLAY_ROTATION_270:
         return LV_DISPLAY_ROTATION_270;
-    case NEWHAVEN_DISPLAY_ROTATION_0:
+    case DISPLAY_ROTATION_0:
     default:
         return LV_DISPLAY_ROTATION_0;
     }
@@ -377,7 +378,7 @@ static void renderer_timer_callback(lv_timer_t *timer)
 static void frame_submitted_callback(lv_event_t *event)
 {
     (void)event;
-    /* The direct-mode port submits only the last area and waits for DSI refresh. */
+    /* Both display paths submit only the last area of each frame. */
     if (s_scene_created && lv_display_flush_is_last(s_lvgl_display)) {
         portENTER_CRITICAL(&s_state_lock);
         s_first_frame_submitted = true;
@@ -436,12 +437,14 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
                               const uint8_t *background_rgb565,
                               size_t background_size,
                               const uint8_t *needle_rgba8888,
-                              size_t needle_size)
+                              size_t needle_size,
+                              display_rotation_t rotation)
 {
     if (dpi_panel == NULL || background_rgb565 == NULL ||
         background_size != GAUGE_RENDERER_BACKGROUND_SIZE ||
-        needle_rgba8888 == NULL || needle_size != GAUGE_RENDERER_NEEDLE_SIZE) {
-        ESP_LOGE(TAG, "Display handle or embedded gauge asset has an invalid size");
+        needle_rgba8888 == NULL || needle_size != GAUGE_RENDERER_NEEDLE_SIZE ||
+        !display_rotation_is_valid(rotation)) {
+        ESP_LOGE(TAG, "Display handle, rotation, or embedded gauge asset is invalid");
         return ESP_ERR_INVALID_ARG;
     }
     if (s_initialized) {
@@ -516,6 +519,7 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         return init_err;
     }
 
+    const bool rotated = rotation != DISPLAY_ROTATION_0;
     const lvgl_port_display_cfg_t display_config = {
         .panel_handle = dpi_panel,
         .buffer_size = NEWHAVEN_DISPLAY_H_RES * NEWHAVEN_DISPLAY_V_RES,
@@ -524,8 +528,8 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         .vres = NEWHAVEN_DISPLAY_V_RES,
         .color_format = GAUGE_RENDERER_DISPLAY_COLOR_FORMAT,
         .flags = {
-            .buff_spiram = NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_0,
-            .sw_rotate = NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_0,
+            .buff_spiram = false,
+            .sw_rotate = false,
             .direct_mode = true,
         },
     };
@@ -534,8 +538,21 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
             .avoid_tearing = NEWHAVEN_DISPLAY_FB_COUNT == 2,
         },
     };
-    s_lvgl_display = lvgl_port_add_disp_dsi(&display_config, &dsi_config);
+    if (!lvgl_port_lock(portMAX_DELAY)) {
+        ESP_LOGE(TAG, "Unable to acquire the LVGL lock to initialize the display");
+        (void)lvgl_port_deinit();
+        free_needle_pixels();
+        vSemaphoreDelete(s_widget_lock);
+        s_widget_lock = NULL;
+        return ESP_ERR_TIMEOUT;
+    }
+    /* Rotated frames must not be copied into the active DSI scanout buffer. */
+    s_lvgl_display = rotated ?
+        gauge_rotated_display_add(dpi_panel, configured_display_rotation(rotation),
+                                   GAUGE_RENDERER_DISPLAY_COLOR_FORMAT) :
+        lvgl_port_add_disp_dsi(&display_config, &dsi_config);
     if (s_lvgl_display == NULL) {
+        lvgl_port_unlock();
         ESP_LOGE(TAG, "Unable to connect LVGL to the MIPI DSI panel");
         (void)lvgl_port_deinit();
         free_needle_pixels();
@@ -555,17 +572,7 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
     s_state_generation = 0;
     portEXIT_CRITICAL(&s_state_lock);
 
-    if (!lvgl_port_lock(portMAX_DELAY)) {
-        ESP_LOGE(TAG, "Unable to acquire the LVGL lock to create the renderer timer");
-        (void)lvgl_port_remove_disp(s_lvgl_display);
-        s_lvgl_display = NULL;
-        (void)lvgl_port_deinit();
-        free_needle_pixels();
-        vSemaphoreDelete(s_widget_lock);
-        s_widget_lock = NULL;
-        return ESP_ERR_TIMEOUT;
-    }
-    lv_display_set_rotation(s_lvgl_display, configured_display_rotation());
+    lv_display_set_rotation(s_lvgl_display, configured_display_rotation(rotation));
     lv_display_add_event_cb(s_lvgl_display, frame_submitted_callback,
                             LV_EVENT_FLUSH_FINISH, NULL);
 #if GAUGE_PERFORMANCE_DIAGNOSTICS
@@ -580,10 +587,14 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
                                        GAUGE_RENDERER_TIMER_PERIOD_MS,
                                        NULL);
     s_initialized = s_renderer_timer != NULL;
-    lvgl_port_unlock();
     if (s_renderer_timer == NULL) {
         ESP_LOGE(TAG, "Unable to create the LVGL gauge update timer");
-        (void)lvgl_port_remove_disp(s_lvgl_display);
+        if (rotated) {
+            gauge_rotated_display_remove(s_lvgl_display);
+        } else {
+            (void)lvgl_port_remove_disp(s_lvgl_display);
+        }
+        lvgl_port_unlock();
         s_lvgl_display = NULL;
         (void)lvgl_port_deinit();
         free_needle_pixels();
@@ -591,10 +602,12 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
         s_widget_lock = NULL;
         return ESP_ERR_NO_MEM;
     }
+    lvgl_port_unlock();
 
-    ESP_LOGI(TAG, "LVGL display configured for %dx%d %s direct-mode DSI framebuffers",
+    ESP_LOGI(TAG, "LVGL display configured for %dx%d %s, %d degrees, %s",
              NEWHAVEN_DISPLAY_H_RES, NEWHAVEN_DISPLAY_V_RES,
-             GAUGE_RENDERER_DISPLAY_FORMAT_NAME);
+             GAUGE_RENDERER_DISPLAY_FORMAT_NAME, (int)rotation,
+             rotated ? "PPA-rotated DSI buffering" : "direct-mode DSI framebuffers");
     return ESP_OK;
 }
 

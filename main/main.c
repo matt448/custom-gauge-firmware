@@ -437,18 +437,21 @@ void app_main(void)
     ESP_LOGI(TAG, "Starting Newhaven %s bring-up", NEWHAVEN_DISPLAY_MODEL);
 
     bool switches[DIP_SWITCH_COUNT];
+    display_rotation_t rotation = DISPLAY_ROTATION_0;
     const esp_err_t switches_err = dip_switches_read_startup(switches);
     if (switches_err == ESP_OK) {
         ESP_LOGI(TAG, "SW1 at startup: 1=%s 2=%s 3=%s 4=%s 5=%s 6=%s",
                  switches[0] ? "ON" : "OFF", switches[1] ? "ON" : "OFF",
                  switches[2] ? "ON" : "OFF", switches[3] ? "ON" : "OFF",
                  switches[4] ? "ON" : "OFF", switches[5] ? "ON" : "OFF");
+        rotation = display_rotation_from_switches(switches[4], switches[5]);
     } else {
         ESP_LOGW(TAG, "Unable to configure SW1 inputs: %s", esp_err_to_name(switches_err));
     }
+    ESP_LOGI(TAG, "Display rotation: %d degrees", (int)rotation);
 
     newhaven_display_t display;
-    ESP_ERROR_CHECK(newhaven_display_init(&display));
+    ESP_ERROR_CHECK(newhaven_display_init(&display, rotation));
 #if NEWHAVEN_DISPLAY_HARDWARE_PATTERN_MS > 0 || NEWHAVEN_DISPLAY_STARTUP_COLOR_TEST_MS > 0
     /* Keep opt-in visual diagnostics visible before the gauge is created. */
     ESP_ERROR_CHECK(backlight_set_brightness(NEWHAVEN_BACKLIGHT_DEFAULT_PERCENT));
@@ -487,7 +490,8 @@ void app_main(void)
                                         gauge_face_start,
                                         gauge_face_size,
                                         needle_rgba8888_start,
-                                        needle_size));
+                                        needle_size,
+                                        rotation));
     init_gauge_warning();
     init_gauge_readout();
 #if GAUGE_DEMO_WIDGETS_ENABLED && !defined(GAUGE_TYPE_RPM) && !defined(GAUGE_TYPE_VOLTAGE) && \

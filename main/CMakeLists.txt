@@ -15,6 +15,7 @@ idf_component_register(
         "can_receiver.c"
         "dip_switches.c"
         "gauge_renderer.c"
+        "gauge_rotated_display.c"
         "gauge_warning.c"
         "ms3_decoder.c"
         "newhaven_display.c"
@@ -33,6 +34,7 @@ idf_component_register(
         esp_mm
     PRIV_REQUIRES
         soc
+        esp_driver_ppa
         esp_driver_twai
     EMBED_FILES
         "${gauge_face}"
