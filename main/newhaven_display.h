@@ -8,6 +8,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
+#include "display_rotation.h"
 
 typedef struct {
     esp_lcd_dsi_bus_handle_t dsi_bus;
@@ -16,11 +17,12 @@ typedef struct {
     esp_ldo_channel_handle_t dsi_phy_ldo;
     void *framebuffer;
     void *backbuffer;
+    display_rotation_t rotation;
 } newhaven_display_t;
 
 esp_err_t newhaven_display_reset(void);
 esp_err_t newhaven_st7701s_init(esp_lcd_panel_handle_t panel);
-esp_err_t newhaven_display_init(newhaven_display_t *display);
+esp_err_t newhaven_display_init(newhaven_display_t *display, display_rotation_t rotation);
 esp_err_t newhaven_display_begin_frame(newhaven_display_t *display, void **framebuffer);
 esp_err_t newhaven_display_prepare_rgb565(newhaven_display_t *display,
                                          const uint8_t *image,

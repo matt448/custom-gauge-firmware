@@ -75,12 +75,6 @@
 #define NEWHAVEN_DISPLAY_COLOR_ORDER_BGR       1
 #define NEWHAVEN_DISPLAY_COLOR_ORDER           NEWHAVEN_DISPLAY_COLOR_ORDER_RGB
 
-#define NEWHAVEN_DISPLAY_ROTATION_0            0
-#define NEWHAVEN_DISPLAY_ROTATION_90           90
-#define NEWHAVEN_DISPLAY_ROTATION_180          180
-#define NEWHAVEN_DISPLAY_ROTATION_270          270
-#define NEWHAVEN_DISPLAY_ROTATION              NEWHAVEN_DISPLAY_ROTATION_0
-
 /*
  * VDD_MIPI_DPHY must be 2.5 V before the DSI PHY can lock. ESP-IDF's native
  * MIPI DSI example and ST7701 MIPI test use internal LDO channel 3 for this

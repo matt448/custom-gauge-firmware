@@ -99,6 +99,10 @@ New-Item -ItemType Directory -Force build\host-tests | Out-Null
 Push-Location build\host-tests
 cl /nologo /I..\..\tests\stubs /I..\..\main /DGAUGE_TYPE_VOLTAGE=1 ..\..\tests\test_gauge_signals.c ..\..\main\ms3_decoder.c ..\..\main\gauge_warning.c /Fe:test-voltage.exe
 .\test-voltage.exe
+cl /nologo /I..\..\tests\dip_switch_stubs /I..\..\main ..\..\tests\test_dip_switches.c ..\..\main\dip_switches.c /Fe:test-dip-switches.exe
+.\test-dip-switches.exe
+cl /nologo /I..\..\main ..\..\tests\test_display_rotation.c /Fe:test-display-rotation.exe
+.\test-display-rotation.exe
 Pop-Location
 ```
 
@@ -118,8 +122,34 @@ Check these on hardware before relying on them.
 Round-board bench tests remain necessary: panel initialization, color and
 orientation; LVGL refresh and tearing; readout and warning visibility;
 backlight startup fade; and CAN-driven needle movement and timeout behavior.
-SW1 positions 1-6 are active-low GPIO31, GPIO30, GPIO29, GPIO28, GPIO27,
-and GPIO26; gauge selection is not implemented.
+On both boards, SW1 positions 1-6 connect to active-low GPIO31, GPIO30,
+GPIO29, GPIO28, GPIO27, and GPIO26. At startup the firmware enables internal
+pull-ups and logs each switch as `ON` (low) or `OFF` (high). It reads the
+switches once; changing them later requires a reboot. SW1-5 and SW1-6 select
+display rotation; gauge selection remains a build-time setting. If input
+configuration fails, a warning is logged and startup uses 0 degrees.
+The separate CAN termination switch
+is not read. To check the mapping on hardware, boot with all six switches
+OFF, then turn one switch ON at a time and reboot; verify the corresponding
+label in the startup log.
+
+| SW1-5 | SW1-6 | Rotation |
+| --- | --- | --- |
+| OFF | OFF | 0 degrees |
+| OFF | ON | 90 degrees |
+| ON | OFF | 180 degrees |
+| ON | ON | 270 degrees |
+
+SW1-1 through SW1-4 are logged but otherwise unused. The selected angle is
+logged at startup and applies to the complete gauge scene. Angles follow
+LVGL's pixel rotation: 90 degrees rotates the image counterclockwise and
+270 degrees clockwise relative to the current upright image. A physical
+clockwise panel mounting of 90 degrees is compensated by the 90-degree
+setting. Confirm the direction on hardware before mounting.
+For each board, reboot with all four SW1-5/SW1-6 combinations and verify the
+logged angle, face, needle, readout, and warning indicator. Check upright
+appearance at each physical mounting angle and smooth live needle movement
+without visible tearing. Repeat the OFF/OFF case to check the original path.
 
 ## Flash storage and partitions
 
@@ -415,7 +445,6 @@ exceeded that minimum, so pulse width alone was not a demonstrated mismatch.
 Compile-time settings include:
 
 - `NEWHAVEN_DISPLAY_COLOR_ORDER`: RGB or BGR test-pixel byte order
-- `NEWHAVEN_DISPLAY_ROTATION`: 0, 90, 180, or 270 degrees
 - `NEWHAVEN_DISPLAY_RESET_GPIO` (GPIO9)
 - `NEWHAVEN_DISPLAY_DIAGNOSTICS`: log DCS registers before panel initialization,
   host snapshots, refresh counters, MCU RESETX input readback, and link/LDO settings
@@ -434,12 +463,22 @@ ESP-IDF v6.0.2 supports RGB888 and RGB565 for the ESP32-P4 MIPI DSI DPI
 driver. RGB888 is the default. The driver allocates display framebuffers in
 DMA-capable PSRAM; `sdkconfig.defaults` enables the board's PSRAM support.
 
-`NEWHAVEN_DISPLAY_ROTATION` applies to the live LVGL display using the port's
-software/PPA rotation path, so the background, needle, readout, and warning
-indicator share one orientation. The default remains 0 degrees; nonzero
-rotation can require an additional PSRAM scratch buffer. The legacy diagnostic
-framebuffer helpers use the same setting. Do not send an unverified ST7701SN
-orientation/MADCTL command solely to rotate the panel.
+Rotation is selected once at startup by SW1-5 and SW1-6. At 0 degrees the
+existing LVGL port direct-mode, double-buffered DSI path is unchanged.
+All four orientations use that same direct-mode, double-buffered DSI path,
+with LVGL display rotation kept at zero. At nonzero angles the RGB565 face is
+rotated once at startup into a 460,800-byte PSRAM image; at zero the embedded
+image is used directly. The needle's start and end angles receive the startup
+orientation offset. Each text cell, unit label, and warning widget is drawn
+with its own counterclockwise transform about the `(240, 240)` canvas center,
+so position and text/artwork orientation move together. Text pivots are
+updated after layout changes to preserve centering as values change.
+There is no separate full-screen render buffer, per-frame PPA rotation,
+or custom flush callback. Hardware smoothness and tearing checks remain required.
+The LVGL task and timer still run through `esp_lvgl_port`.
+Diagnostic framebuffer helpers use the same startup angle; LVGL output
+bypasses those helpers, so it is rotated only once. No panel MADCTL rotation
+command is used for rotated modes.
 
 The pre-v3 ESP32-P4 DSI PHY build is guarded at compile time and at startup;
 the application accepts ESP32-P4 revisions v1.x and v2.x and rejects v3+.
@@ -695,12 +734,13 @@ python tools\png_to_rgb565.py assets\water_temp.png --canvas-size 480 -o assets\
 python tools\png_to_rgb565.py assets\needle.png --format rgba8888 -o assets\needle.rgba8888
 ```
 
-Rebuild and flash after replacing an embedded source asset. The little-endian
-RGB565 face is read directly from flash by LVGL, which redraws only invalidated
-regions. At the default 0-degree rotation, the display controller's two
+Rebuild and flash after replacing an embedded source asset. LVGL redraws only
+invalidated regions, using the little-endian RGB565 face directly from flash
+at zero degrees and the startup-rotated PSRAM image otherwise. At every
+rotation, the display controller's two
 PSRAM-backed RGB888 framebuffers are used directly by LVGL in tear-avoiding
-direct mode; no full-screen image copy is allocated. Nonzero rotation uses the
-LVGL port's software/PPA rotation path and may allocate a PSRAM scratch buffer.
+direct mode; no full-screen render copy is allocated. Nonzero rotation allocates
+only a startup-rotated RGB565 face, not another RGB888 framebuffer.
 
 ## Gauge animation
 
@@ -715,15 +755,25 @@ time-adjusted for LVGL's 60-FPS update timer. Missing/stale data behavior
 is described in the CAN section above. Only the startup sweep sets the
 displayed value directly to reach both endpoints exactly.
 
-The needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
+The embedded needle sprite's pivot is `(5, 200)`: centered horizontally and 200 pixels
 from its top edge. It therefore has a 200-pixel forward length and a 49-pixel
 counterweight. Values map linearly from the scale minimum at 225 degrees (lower-left) to
 the face maximum at -45 degrees (lower-right), following the face's counterclockwise
 scale. LVGL's clockwise image rotation is mapped from the existing Cartesian
-gauge angles, retaining the same sweep direction and pivot. The image
-transformation anti-aliasing flag is enabled; the needle is converted once at
+gauge angles, retaining the same sweep direction and pivot. Both endpoints
+are offset by the selected DIP angle before interpolation. Consequently
+`90 - (base_angle + orientation)` subtracts the orientation from LVGL's
+clockwise sprite rotation: the 90-degree setting rotates the needle
+counterclockwise, matching the face. Startup and CAN updates share this
+calculation. Verify minimum, midpoint, and maximum against the rotated marks
+on both boards, and check readout centering while changing digit counts.
+The image transformation anti-aliasing flag is enabled; the needle is converted once at
 startup to premultiplied ARGB8888 in PSRAM to keep filtered transparent edges
-free of dark halos.
+free of dark halos. A two-pixel transparent border is added on all sides of
+the render image, making it 15 x 254 with a sprite-local pivot of `(7, 202)`.
+Its position is derived from that pivot, preserving the canvas pivot, visible
+tip position, and radial length. The border gives transformed draw bounds and
+edge filtering room beyond the visible pixels; no full-sweep redraw is needed.
 
 ## LVGL graphics API
 
@@ -744,11 +794,11 @@ Readouts use Montserrat 16, with digits and dashes centered in equal-width
 cells and a separate, fixed unit label after a 4 px gap. The readouts share
 the same vertical position.
 
-The little-endian RGB565 gauge image is rendered directly from flash by LVGL's
-RGB888 software renderer. The needle uses its existing 11 x 250 RGBA8888
-artwork and `(5, 200)` pivot. Its transparency is premultiplied once during
-renderer initialization; `lv_image_set_antialias()` enables filtered LVGL
-rotation.
+The little-endian RGB565 gauge image is rendered directly from flash at zero
+degrees by LVGL's RGB888 software renderer. The needle uses its existing
+11 x 250 RGBA8888 artwork with the padded render image and adjusted pivot
+described above. Its transparency is premultiplied once during renderer
+initialization; `lv_image_set_antialias()` enables filtered LVGL rotation.
 
 Numeric readouts use persistent labels and fixed text buffers. The selected
 LVGL font determines the text size; pass a custom `lv_font_t` to select

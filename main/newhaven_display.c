@@ -31,13 +31,6 @@ static const char *TAG = "newhaven_display";
 #error "NEWHAVEN_DISPLAY_COLOR_ORDER must be RGB or BGR."
 #endif
 
-#if (NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_0) && \
-    (NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_90) && \
-    (NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_180) && \
-    (NEWHAVEN_DISPLAY_ROTATION != NEWHAVEN_DISPLAY_ROTATION_270)
-#error "NEWHAVEN_DISPLAY_ROTATION must be 0, 90, 180, or 270."
-#endif
-
 #if NEWHAVEN_DISPLAY_FB_COUNT != 2
 #error "The LVGL direct-mode DSI display requires exactly two framebuffers for tear avoidance."
 #endif
@@ -117,24 +110,25 @@ static void newhaven_display_log_panel_status(esp_lcd_panel_io_handle_t io, cons
 }
 #endif
 
-static void newhaven_display_map_coordinate(int x, int y, int *mapped_x, int *mapped_y)
+static void newhaven_display_map_coordinate(display_rotation_t rotation,
+                                             int x, int y, int *mapped_x, int *mapped_y)
 {
-    switch (NEWHAVEN_DISPLAY_ROTATION) {
-    case NEWHAVEN_DISPLAY_ROTATION_0:
+    switch (rotation) {
+    case DISPLAY_ROTATION_0:
         *mapped_x = x;
         *mapped_y = y;
         break;
-    case NEWHAVEN_DISPLAY_ROTATION_90:
-        *mapped_x = NEWHAVEN_DISPLAY_H_RES - 1 - y;
-        *mapped_y = x;
+    case DISPLAY_ROTATION_90:
+        *mapped_x = y;
+        *mapped_y = NEWHAVEN_DISPLAY_V_RES - 1 - x;
         break;
-    case NEWHAVEN_DISPLAY_ROTATION_180:
+    case DISPLAY_ROTATION_180:
         *mapped_x = NEWHAVEN_DISPLAY_H_RES - 1 - x;
         *mapped_y = NEWHAVEN_DISPLAY_V_RES - 1 - y;
         break;
-    case NEWHAVEN_DISPLAY_ROTATION_270:
-        *mapped_x = y;
-        *mapped_y = NEWHAVEN_DISPLAY_V_RES - 1 - x;
+    case DISPLAY_ROTATION_270:
+        *mapped_x = NEWHAVEN_DISPLAY_H_RES - 1 - y;
+        *mapped_y = x;
         break;
     default:
         *mapped_x = x;
@@ -143,11 +137,12 @@ static void newhaven_display_map_coordinate(int x, int y, int *mapped_x, int *ma
     }
 }
 
-static void newhaven_display_put_pixel(void *framebuffer, int x, int y, uint32_t rgb)
+static void newhaven_display_put_pixel(newhaven_display_t *display, int x, int y, uint32_t rgb)
 {
     int mapped_x;
     int mapped_y;
-    newhaven_display_map_coordinate(x, y, &mapped_x, &mapped_y);
+    newhaven_display_map_coordinate(display->rotation, x, y, &mapped_x, &mapped_y);
+    void *framebuffer = display->framebuffer;
 
 #if NEWHAVEN_DISPLAY_PIXEL_FORMAT == NEWHAVEN_DISPLAY_PIXEL_FORMAT_RGB888
     uint8_t *pixel = (uint8_t *)framebuffer +
@@ -334,10 +329,10 @@ esp_err_t newhaven_st7701s_init(esp_lcd_panel_handle_t panel)
     return ESP_OK;
 }
 
-esp_err_t newhaven_display_init(newhaven_display_t *display)
+esp_err_t newhaven_display_init(newhaven_display_t *display, display_rotation_t rotation)
 {
-    if (display == NULL) {
-        ESP_LOGE(TAG, "display handle is null");
+    if (display == NULL || !display_rotation_is_valid(rotation)) {
+        ESP_LOGE(TAG, "Display handle or rotation is invalid");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -354,6 +349,7 @@ esp_err_t newhaven_display_init(newhaven_display_t *display)
     }
 
     memset(display, 0, sizeof(*display));
+    display->rotation = rotation;
 #if NEWHAVEN_DISPLAY_DIAGNOSTICS
     ESP_LOGI(TAG, "DSI configuration: %d lanes, %d Mbps/lane, %d MHz pixel clock, %d bpp",
              NEWHAVEN_DISPLAY_DSI_DATA_LANES, NEWHAVEN_DISPLAY_DSI_LANE_BIT_RATE_MBPS,
@@ -507,7 +503,7 @@ esp_err_t newhaven_display_prepare_rgb565(newhaven_display_t *display,
             const uint32_t rgb = ((uint32_t)((red << 3) | (red >> 2)) << 16) |
                                  ((uint32_t)((green << 2) | (green >> 4)) << 8) |
                                  ((uint32_t)((blue << 3) | (blue >> 2)));
-            newhaven_display_put_pixel(display->framebuffer, x, y, rgb);
+            newhaven_display_put_pixel(display, x, y, rgb);
         }
     }
 
@@ -523,7 +519,7 @@ esp_err_t newhaven_display_fill(newhaven_display_t *display, uint32_t rgb)
 
     for (int y = 0; y < NEWHAVEN_DISPLAY_V_RES; y++) {
         for (int x = 0; x < NEWHAVEN_DISPLAY_H_RES; x++) {
-            newhaven_display_put_pixel(display->framebuffer, x, y, rgb);
+            newhaven_display_put_pixel(display, x, y, rgb);
         }
     }
 

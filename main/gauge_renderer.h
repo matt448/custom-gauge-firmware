@@ -7,6 +7,7 @@
 #include "esp_err.h"
 #include "esp_lcd_panel_ops.h"
 #include "lvgl.h"
+#include "display_rotation.h"
 
 #define GAUGE_RENDERER_CENTER_X              240
 #define GAUGE_RENDERER_CENTER_Y              240
@@ -14,6 +15,7 @@
 #define GAUGE_RENDERER_NEEDLE_SPRITE_HEIGHT   250
 #define GAUGE_RENDERER_NEEDLE_PIVOT_X         5
 #define GAUGE_RENDERER_NEEDLE_PIVOT_Y         200
+#define GAUGE_RENDERER_NEEDLE_PADDING         2
 #define GAUGE_RENDERER_SMOOTHING_COEFFICIENT  0.18f
 #if defined(GAUGE_TYPE_VOLTAGE)
 #define GAUGE_RENDERER_MIN_VALUE              10.0f
@@ -85,7 +87,8 @@ esp_err_t gauge_renderer_init(esp_lcd_panel_handle_t dpi_panel,
                               const uint8_t *background_rgb565,
                               size_t background_size,
                               const uint8_t *needle_rgba8888,
-                              size_t needle_size);
+                              size_t needle_size,
+                              display_rotation_t rotation);
 bool gauge_renderer_first_frame_submitted(void);
 void gauge_renderer_set_value(float value);
 void gauge_renderer_set_value_immediately(float value);
